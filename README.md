@@ -84,6 +84,8 @@ and replace `vX.Y.Z` below with that tag (for example, `v0.3.0`).
 git clone --branch vX.Y.Z --depth 1 https://github.com/EpistasisLab/ASAREE.git
 cd ASAREE
 cp .env.example .env
+mkdir -p data backups
+export ASAREE_UID="$(id -u)" ASAREE_GID="$(id -g)"
 docker compose up -d --build
 ```
 
@@ -96,6 +98,34 @@ git clone --branch develop https://github.com/EpistasisLab/ASAREE.git
 
 That brings up Postgres, Redis, both migration steps, the API, the run worker,
 and the frontend.
+
+Application containers run as a non-root user. On Linux, `ASAREE_UID` and
+`ASAREE_GID` must match the owner of the mounted `data/` and `backups/` folders;
+the commands above use your host account. Set these values in the Compose
+environment file for subsequent builds, or export them again in each shell.
+They default to `1000:1000`; changing them requires rebuilding the images.
+Production installations should use a dedicated non-root service account and
+prepare mounted storage with that account's numeric UID/GID. Do not use UID or
+GID zero. External knowledge mounts and any overridden storage roots must also
+be accessible to the configured account.
+
+For an existing installation with root-owned files, stop the stack, back up the
+storage, and repair ownership once before rebuilding:
+
+```bash
+docker compose down
+export ASAREE_UID="$(id -u)" ASAREE_GID="$(id -g)"
+sudo chown -R "$ASAREE_UID:$ASAREE_GID" data backups
+docker compose up -d --build
+```
+
+Use the intended service account's IDs for a production installation. Do not
+change ownership of the PostgreSQL volume. If a development frontend has an
+existing root-owned anonymous `node_modules` volume, recreate only that volume:
+`docker compose up -d --build --force-recreate --renew-anon-volumes asaree-frontend`.
+Containers never recursively change mounted storage ownership at startup.
+Private import scratch directories and backup files retain their restrictive
+permissions; matching ownership gives host tools access without widening them.
 
 **2. Check it came up.**
 

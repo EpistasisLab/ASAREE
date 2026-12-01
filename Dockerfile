@@ -126,6 +126,21 @@ RUN --mount=type=bind,from=gitdir,target=/app/.git,readwrite \
 
 ENV PATH="/app/.venv/bin:$PATH"
 
+# All file-writing services use the same unprivileged identity. Linux bind
+# mounts use numeric ownership, so Compose can build with the operator's IDs.
+ARG ASAREE_UID=1000
+ARG ASAREE_GID=1000
+RUN test "$ASAREE_UID" -gt 0 && test "$ASAREE_GID" -gt 0 \
+    && groupadd --gid "$ASAREE_GID" asaree \
+    && useradd --uid "$ASAREE_UID" --gid asaree --create-home --no-log-init asaree \
+    && install -d -o asaree -g asaree /app/data /app/backups
+
+# Code and dependencies stay immutable at runtime, including dev source mounts.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/home/asaree \
+    UV_CACHE_DIR=/home/asaree/.cache/uv
+USER asaree:asaree
+
 EXPOSE 8000
 
 CMD ["uvicorn", "asaree.app:app", "--host", "0.0.0.0", "--port", "8000"]
@@ -135,6 +150,8 @@ CMD ["uvicorn", "asaree.app:app", "--host", "0.0.0.0", "--port", "8000"]
 # dependency layer above. The git context is required for the same hatch-vcs
 # reason as the application install.
 FROM application AS test
+
+USER root
 
 COPY tests/ ./tests/
 # Publication contract tests read these fixtures at their repository-relative path.
@@ -150,8 +167,9 @@ COPY frontend/src/lib/metricCatalog.ts ./frontend/src/lib/metricCatalog.ts
 RUN --mount=type=bind,from=gitdir,target=/app/.git,readwrite \
     --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     git -C /app ls-files -d -z | xargs -0 -r git -C /app update-index --assume-unchanged \
-    && uv sync --frozen --group dev
+    && UV_CACHE_DIR=/root/.cache/uv uv sync --frozen --group dev
 
+USER asaree:asaree
 CMD ["pytest", "tests/", "-q", "--tb=short"]
 
 # Keep the default build target as the production application. Merely adding

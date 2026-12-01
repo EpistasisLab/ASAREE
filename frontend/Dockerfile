@@ -7,8 +7,16 @@ FROM node:22-slim
 
 WORKDIR /app
 
-COPY package.json package-lock.json* ./
-RUN npm install
+ARG ASAREE_UID=1000
+ARG ASAREE_GID=1000
+RUN test "$ASAREE_UID" -gt 0 && test "$ASAREE_GID" -gt 0 \
+    && groupmod --gid "$ASAREE_GID" node \
+    && usermod --uid "$ASAREE_UID" --gid "$ASAREE_GID" node \
+    && chown node:node /app /home/node
+
+USER node:node
+COPY --chown=node:node package.json package-lock.json ./
+RUN npm ci
 
 EXPOSE 5173
 

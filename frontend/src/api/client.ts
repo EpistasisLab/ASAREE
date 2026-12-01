@@ -182,6 +182,9 @@ export const packageImportsApi = {
   resolveResources: (id: string, choices: import('@/types/packageImports').ImportResourceChoice[]) => request<PackageImport>(`${importBase}/${id}/resolutions`, { method: 'POST', body: { choices } }),
   comparePersona: (id: string, sourceId: string, candidateId: string, fingerprint: string, signal?: AbortSignal) =>
     request<import('@/types/packageImports').PersonaImportComparison>(`${importBase}/${id}/persona-comparison?${new URLSearchParams({ source_id: sourceId, candidate_id: candidateId, fingerprint })}`, { signal }),
+  compareResource: (id: string, kind: Exclude<import('@/types/packageImports').ImportResourceConflict['kind'], 'persona'>,
+    sourceId: string, candidateId: string, fingerprint: string, path?: string, signal?: AbortSignal) =>
+    request<import('@/types/packageImports').ResourceImportComparison>(`${importBase}/${id}/resource-comparison?${new URLSearchParams({ kind, source_id: sourceId, candidate_id: candidateId, fingerprint, ...(path === undefined ? {} : { path }) })}`, { signal }),
   files: (id: string, offset = 0) => request<{ items: PackageFile[]; next_offset: number | null }>(`${importBase}/${id}/files?offset=${offset}`),
   source: (id: string, path?: string) => requestBlob(`${importBase}/${id}/source${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   readiness: (id: string) => request<import('@/types/packageImports').ImportReadiness>(`${importBase}/${id}/readiness`),

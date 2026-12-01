@@ -76,6 +76,22 @@ export interface PackageFile {
   source_id: string
 }
 
+export interface ResourceImportComparison {
+  kind: ImportResourceConflict['kind']
+  name: string
+  fields: { label: string; existing: unknown; incoming: unknown; match: boolean | null }[]
+  files: {
+    path: string
+    status: 'equal' | 'added' | 'removed' | 'changed'
+    existing: { bytes: number; sha256: string; text: boolean } | null
+    incoming: { bytes: number; sha256: string; text: boolean } | null
+    can_diff: boolean
+  }[]
+  text: PersonaImportComparison | null
+  selected_path: string | null
+  notices: string[]
+}
+
 export interface ImportReadiness {
   ready: boolean
   issues: { node_id?: string; resource_id?: string; message: string }[]

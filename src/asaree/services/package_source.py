@@ -45,6 +45,20 @@ def chunks(identifier: uuid.UUID, name: str) -> Iterator[bytes]:
             yield block
 
 
+def preview(identifier: uuid.UUID, name: str, maximum: int) -> tuple[bytes, bool]:
+    """Read a bounded member prefix without extracting it to another location."""
+    with zipfile.ZipFile(archive_path(identifier)) as archive, archive.open(member_path(name)) as source:
+        raw = source.read(maximum + 1)
+    return raw[:maximum], len(raw) <= maximum
+
+
+def read_bytes(identifier: uuid.UUID, name: str, maximum: int) -> bytes:
+    raw, complete = preview(identifier, name, maximum)
+    if not complete:
+        raise PackageError('Packaged file exceeds the comparison limit.')
+    return raw
+
+
 def copy_member(identifier: uuid.UUID, name: str, destination: Path) -> None:
     with destination.open('wb') as output:
         for block in chunks(identifier, name):

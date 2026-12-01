@@ -48,9 +48,24 @@ it('distinguishes matching persona prompts from metadata differences', () => {
       metadata_differences: ['Description', 'Source filename'], reuse_reason: null }],
   }
   render(<ImportResourceConflicts conflicts={[persona]} busy={false} error={null} onContinue={vi.fn()} />)
-  expect(screen.getByText('Prompt text matches the incoming persona.')).toBeInTheDocument()
+  expect(screen.getByText('Prompt matches exactly.')).toBeInTheDocument()
   expect(screen.getByText(/Metadata differs: Description, Source filename/)).toBeInTheDocument()
   expect(screen.queryByText(/Contents differ/)).not.toBeInTheDocument()
+})
+
+it.each(['persona', 'skill', 'knowledge', 'dataset'] as const)('hides comparison for matching %s resources', kind => {
+  const conflict: ImportResourceConflict = {
+    key: `${kind}:source`, kind, source_id: 'source', name: 'Matching resource', proposed_name: 'Matching resource',
+    message: 'A resource with this name already exists.',
+    candidates: [{ id: 'existing', name: 'Matching resource', fingerprint: 'reviewed',
+      contents_match: true, metadata_differences: [], reuse_reason: null }],
+  }
+  render(<ImportResourceConflicts importId="import" conflicts={[conflict]} busy={false} error={null} onContinue={vi.fn()} />)
+  expect(screen.queryByRole('button', { name: /View differences|Compare/ })).not.toBeInTheDocument()
+  const matching = screen.getByText(kind === 'persona' ? 'Prompt and metadata match exactly.'
+    : kind === 'dataset' ? 'Data, target and pinned inputs match.' : 'Contents match.')
+  expect(matching).toHaveClass('text-chart-3')
+  expect(matching.querySelector('svg')).toBeInTheDocument()
 })
 
 it('explains whitespace-only prompt differences without claiming the words differ', () => {

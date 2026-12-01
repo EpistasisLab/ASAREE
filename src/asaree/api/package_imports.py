@@ -6,6 +6,7 @@ import hashlib
 import itertools
 import uuid
 import zipfile
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 from typing import Any, Literal
@@ -14,6 +15,7 @@ from urllib.parse import quote
 import jwt
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from motoro.models.database import system_session
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -21,8 +23,17 @@ from sqlalchemy.dialects.postgresql import insert
 from asaree.config import get_settings
 from asaree.deps import CurrentUser, DbSession
 from asaree.models.package_import import ImportedIdentity, PackageImport
-from asaree.services import package_conflicts, package_persona_comparison, package_source, personas
+from asaree.services import (
+    okf_bundles,
+    okf_documents,
+    package_conflicts,
+    package_persona_comparison,
+    package_resource_comparison,
+    package_source,
+    personas,
+)
 from asaree.services import package_imports as imports
+from asaree.services.experiment_packages import authorize_knowledge_export
 from asaree.services.package_validation import member_path
 
 router = APIRouter(prefix='/experiment-package-imports', tags=['experiment-packages'])
@@ -99,21 +110,64 @@ async def get(identifier: uuid.UUID, db: DbSession, user: CurrentUser) -> dict[s
     return payload(await owned(db, identifier, user.id))
 
 
-@router.get('/{identifier}/persona-comparison')
-async def compare_persona(identifier: uuid.UUID, source_id: str, candidate_id: uuid.UUID, fingerprint: str,
-                          db: DbSession, user: CurrentUser) -> JSONResponse:
+async def reviewed_candidate(identifier: uuid.UUID, kind: str, source_id: str, candidate_id: uuid.UUID,
+                             fingerprint: str, db: DbSession, user: CurrentUser
+                             ) -> tuple[PackageImport, dict[str, Any]]:
     job = await owned(db, identifier, user.id)
     if job.status != 'review_required' or job.expires_at <= datetime.now(UTC):
         raise HTTPException(409, 'This import is no longer awaiting resource review.')
     conflict = next((item for item in job.preflight.get('conflicts', [])
-                     if item['kind'] == 'persona' and item['source_id'] == source_id), None)
+                     if item['kind'] == kind and item['source_id'] == source_id), None)
     candidate = next((item for item in (conflict or {}).get('candidates', [])
                       if item['id'] == str(candidate_id)), None)
     if candidate is None:
-        raise HTTPException(404, 'Persona comparison not found in this import review.')
+        raise HTTPException(404, 'Resource comparison not found in this import review.')
     assert conflict is not None
     if candidate['fingerprint'] != fingerprint:
-        raise HTTPException(409, 'This persona review changed. Review the import again before choosing.')
+        raise HTTPException(409, 'This resource review changed. Review the import again before choosing.')
+    return job, conflict
+
+
+@router.get('/{identifier}/resource-comparison')
+async def compare_resource(identifier: uuid.UUID, kind: Literal['skill', 'knowledge', 'dataset', 'mcp'],
+                           source_id: str, candidate_id: uuid.UUID, fingerprint: str, db: DbSession,
+                           user: CurrentUser, path: str | None = None) -> JSONResponse:
+    job, conflict = await reviewed_candidate(identifier, kind, source_id, candidate_id, fingerprint, db, user)
+    data = conflict.get('resource')
+    if not isinstance(data, dict):
+        raise HTTPException(409, 'Start a new import to compare this resource.')
+    resource = package_conflicts.Resource(kind, source_id, conflict['name'], data)
+    try:
+        async with AsyncExitStack() as stack:
+            resources = db
+            if kind in {'skill', 'knowledge', 'mcp'}:
+                resources = await stack.enter_async_context(system_session(
+                    reason='compare owned import resources without registration'))
+            rows = await package_conflicts.candidates(db, resources, job, resource, resource.name,
+                                                      identifier=candidate_id)
+            if not rows:
+                raise HTTPException(404, 'The existing resource is no longer available.')
+            row = rows[0]
+            if kind == 'knowledge':
+                document = resource.data.get('knowledge_kind') == 'document'
+                location = package_conflicts.knowledge_directory(resource.data.get('knowledge_kind'), row)
+                managed = okf_documents.owner_root(user.id) if document else okf_bundles.owner_upload_root(user.id)
+                await authorize_knowledge_export(resources, location, user.id,
+                    external=not location.is_relative_to(managed.resolve()))
+            signature = await asyncio.to_thread(package_conflicts.existing_signature, resource, row)
+            if package_conflicts.resource_fingerprint(row, signature) != fingerprint:
+                raise HTTPException(409, 'This resource changed since review. Review the import again before choosing.')
+            result = await asyncio.to_thread(package_resource_comparison.build,
+                job, resource, row, signature, imports.limits(), path)
+    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
+        raise HTTPException(409, 'Comparison unavailable. Review the resource and packaged files again.') from exc
+    return JSONResponse(result, headers={'Cache-Control': 'private, no-store'})
+
+
+@router.get('/{identifier}/persona-comparison')
+async def compare_persona(identifier: uuid.UUID, source_id: str, candidate_id: uuid.UUID, fingerprint: str,
+                          db: DbSession, user: CurrentUser) -> JSONResponse:
+    job, conflict = await reviewed_candidate(identifier, 'persona', source_id, candidate_id, fingerprint, db, user)
     row = await personas.get_persona(db, candidate_id, owner_id=user.id)
     if row is None:
         raise HTTPException(404, 'The existing persona is no longer available.')

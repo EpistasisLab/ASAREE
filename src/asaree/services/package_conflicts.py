@@ -376,6 +376,7 @@ async def review(db: AsyncSession, motoro: AsyncSession, job: PackageImport, roo
         options = [await inspect_candidate(resource, row, root, limits) for row in rows]
         conflicts.append({'key': resource.key, 'kind': resource.kind, 'source_id': resource.source_id,
             'name': resource.name, 'proposed_name': name,
+            'resource': resource.data,
             'message': reason or 'A resource with this name already exists.',
             'candidates': options})
     return conflicts

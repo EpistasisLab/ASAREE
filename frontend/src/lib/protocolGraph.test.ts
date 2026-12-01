@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mergeProtocolSaveIntoCache } from './protocolGraph'
+import { mergeProtocolSaveIntoCache, serializeProtocolGraph } from './protocolGraph'
 import { defaultAgentNodeData, type Protocol } from '@/types/protocols'
 
 function protocol(revision: number, graphLabel: string): Protocol {
@@ -28,6 +28,23 @@ describe('mergeProtocolSaveIntoCache', () => {
       has_unpublished_changes: false,
     })
   })
+
+  it('preserves published status when a late save differs only in JSON key order', () => {
+    const published = protocol(2, 'same canvas')
+    const lateSave = { ...protocol(1, 'same canvas'), has_unpublished_changes: true }
+    lateSave.graph = JSON.parse(JSON.stringify(lateSave.graph, (_key, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).reverse()) : value))
+    expect(mergeProtocolSaveIntoCache(published, lateSave).has_unpublished_changes).toBe(false)
+    lateSave.graph.nodes[0].data.label = 'An actual edit'
+    expect(mergeProtocolSaveIntoCache(published, lateSave).has_unpublished_changes).toBe(true)
+  })
+})
+
+it('keeps authored node and array order significant when comparing graphs', () => {
+  const graph = protocol(1, 'First').graph
+  graph.nodes.push({ ...graph.nodes[0], id: 'second', data: defaultAgentNodeData('Second') })
+  expect(serializeProtocolGraph(graph)).not.toBe(serializeProtocolGraph({ ...graph, nodes: [...graph.nodes].reverse() }))
 })
 
 it('preserves dataset input and unrelated metadata through canvas serialization', async () => {

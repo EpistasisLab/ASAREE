@@ -58,6 +58,17 @@ export function protocolForExperimentQueryKey(experimentId: string) {
   return ['protocols', 'for-experiment', experimentId] as const
 }
 
+// JSONB may return object keys in a different order from the authored canvas.
+// Canonicalize objects for comparison, retaining meaningful array order and
+// the same undefined-field handling as the JSON sent to the API.
+export function serializeProtocolGraph(graph: ProtocolGraph): string {
+  return JSON.stringify(graph, (_key, value: unknown) =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0))
+      : value,
+  )
+}
+
 // An autosave PATCH and a publish POST can overlap. The PATCH response is
 // built from the Protocol row it loaded before the publish; if it arrives
 // second, replacing the cache wholesale would move the UI back to the older
@@ -69,7 +80,7 @@ export function mergeProtocolSaveIntoCache(previous: Protocol | undefined, saved
     previous?.published_revision != null &&
     (saved.published_revision == null || previous.published_revision > saved.published_revision)
   ) {
-    const sameGraph = JSON.stringify(previous.graph) === JSON.stringify(saved.graph)
+    const sameGraph = serializeProtocolGraph(previous.graph) === serializeProtocolGraph(saved.graph)
     return {
       ...saved,
       published_revision_id: previous.published_revision_id,

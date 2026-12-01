@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { jobActive, useResultJob } from '@/lib/resultJobs'
 import { newRequestKey } from '@/lib/requestKey'
-import { protocolGraphQueryKey, toPersistedGraph } from '@/lib/protocolGraph'
+import { protocolGraphQueryKey, serializeProtocolGraph, toPersistedGraph } from '@/lib/protocolGraph'
 import type { Protocol } from '@/types/protocols'
 
 export function ExperimentPackageDownload({ experimentId, protocol, selectedVersionId, draftBusy = false, renderTrigger }: {
@@ -29,7 +29,7 @@ export function ExperimentPackageDownload({ experimentId, protocol, selectedVers
       const fresh = await protocolsApi.get(protocol.id)
       const live = client.getQueryData<{ nodes: Node[]; edges: Edge[] }>(protocolGraphQueryKey(protocol.id))
       const saved = toPersistedGraph(fresh.graph.nodes as Node[], fresh.graph.edges as Edge[])
-      const unsaved = live && JSON.stringify(toPersistedGraph(live.nodes, live.edges)) !== JSON.stringify(saved)
+      const unsaved = live && serializeProtocolGraph(toPersistedGraph(live.nodes, live.edges)) !== serializeProtocolGraph(saved)
       if (!selectedVersionId && (draftBusy || unsaved || fresh.has_unpublished_changes || !fresh.published_revision_id)) {
         setPublicationWarning(true)
         return null
@@ -56,8 +56,9 @@ export function ExperimentPackageDownload({ experimentId, protocol, selectedVers
   const error = prepare.error?.message || job.error?.message || job.data?.error
   function requestDownload() {
     prepare.reset()
+    setPublicationWarning(false)
     setJobId(undefined)
-    if (!selectedVersionId && (draftBusy || protocol.has_unpublished_changes || protocol.published_revision_id === null)) {
+    if (!selectedVersionId && draftBusy) {
       setPublicationWarning(true)
     } else prepare.mutate()
   }

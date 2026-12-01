@@ -66,7 +66,7 @@ import { CONNECTOR_HANDLES } from '@/lib/coordinationStrategy'
 import { graphWithFactorBaseline, reconcileFactorBaselines, type FactorBindingDiscrepancy } from '@/lib/factorBindings'
 import { newNodeId } from '@/lib/nodeId'
 import { handoffPeers, promptReferenceScope } from '@/lib/promptReferences'
-import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, protocolGraphQueryKey, toPersistedGraph } from '@/lib/protocolGraph'
+import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, protocolGraphQueryKey, serializeProtocolGraph, toPersistedGraph } from '@/lib/protocolGraph'
 import { TERMINAL_RUN_STATUSES } from '@/lib/protocolRun'
 import { nodeDisplayNames } from '@/lib/nodeNames'
 import { raiseForTruncation, suggestedMaxIterations } from '@/lib/reasonActIterations'
@@ -2052,12 +2052,12 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   // trade places on every visit, which is what made an added node blink in
   // and out ("gone, back, gone") as you navigated away and back.
   const lastSavedGraphRef = useRef(
-    JSON.stringify(toPersistedGraph(initialGraph.nodes as Node[], initialGraph.edges as Edge[])),
+    serializeProtocolGraph(toPersistedGraph(initialGraph.nodes as Node[], initialGraph.edges as Edge[])),
   )
   const saveSeqRef = useRef(0)
   const saveGraph = useCallback(
     (graph: ProtocolGraph) => {
-      lastSavedGraphRef.current = JSON.stringify(graph)
+      lastSavedGraphRef.current = serializeProtocolGraph(graph)
       const seq = ++saveSeqRef.current
       protocolsApi
         .update(protocolId, { graph })
@@ -2089,7 +2089,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   const pendingGraphRef = useRef<ProtocolGraph | null>(null)
   useEffect(() => {
     const graph = toPersistedGraph(nodes, edges)
-    if (JSON.stringify(graph) === lastSavedGraphRef.current) return
+    if (serializeProtocolGraph(graph) === lastSavedGraphRef.current) return
     pendingGraphRef.current = graph
     const timer = setTimeout(() => {
       pendingGraphRef.current = null

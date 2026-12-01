@@ -41,6 +41,37 @@ it('blocks a canvas edit that has not reached autosave', async () => {
   expect(create).not.toHaveBeenCalled()
 })
 
+it('recognizes a newly published version even when the caller still has stale draft metadata', async () => {
+  const create = vi.spyOn(experimentsApi, 'createResultJob').mockResolvedValue({ id: 'export', kind: 'export',
+    status: 'failed', progress: {}, error: 'Export probe', protocol_revision_id: 'new-version' })
+  vi.spyOn(experimentsApi, 'getResultJob').mockResolvedValue({ id: 'export', kind: 'export',
+    status: 'failed', progress: {}, error: 'Export probe', protocol_revision_id: 'new-version' })
+  show({ ...protocol, has_unpublished_changes: true, published_revision_id: null })
+  vi.mocked(protocolsApi.get).mockResolvedValue({ ...protocol, published_revision_id: 'new-version' })
+  fireEvent.click(screen.getByRole('button', { name: 'Download' }))
+  await waitFor(() => expect(create).toHaveBeenCalledWith('e',
+    { protocol_id: 'p', protocol_revision_id: 'new-version' }, expect.anything()))
+  expect(screen.queryByText('Publish before exporting')).not.toBeInTheDocument()
+})
+
+it('recognizes saved canvas contents after database JSON key reordering', async () => {
+  const create = vi.spyOn(experimentsApi, 'createResultJob').mockResolvedValue({ id: 'export', kind: 'export',
+    status: 'failed', progress: {}, error: 'Export probe', protocol_revision_id: 'current' })
+  vi.spyOn(experimentsApi, 'getResultJob').mockResolvedValue({ id: 'export', kind: 'export',
+    status: 'failed', progress: {}, error: 'Export probe', protocol_revision_id: 'current' })
+  const client = show()
+  const live = { nodes: [{ id: 'agent', type: 'agent', position: { x: 0, y: 0 },
+    data: { label: 'Agent', config: { system_prompt: 'Be precise', max_turns: 2 } } }], edges: [] }
+  const reordered = JSON.parse(JSON.stringify(live, (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).reverse()) : value))
+  client.setQueryData(protocolGraphQueryKey('p'), live)
+  vi.mocked(protocolsApi.get).mockResolvedValue({ ...protocol, graph: reordered })
+  fireEvent.click(screen.getByRole('button', { name: 'Download' }))
+  await waitFor(() => expect(create).toHaveBeenCalled())
+  expect(screen.queryByText('Publish before exporting')).not.toBeInTheDocument()
+})
+
 it('exports the published version without a results option and starts the download automatically', async () => {
   const job = { id: 'job', kind: 'export', status: 'completed', protocol_revision_id: 'current',
     progress: {}, error: null, download_url: '/package' } as const

@@ -261,6 +261,7 @@ def validate_document_upload(text: str) -> dict[str, Any]:
 async def register_document(
     *, owner_id: uuid.UUID, text: str, filename: str | None = None,
     db: AsyncSession | None = None, identifier: uuid.UUID | None = None, connect: bool = True,
+    title: str | None = None,
 ) -> Any:
     """Store an uploaded concept and spawn an OKF server over it.
 
@@ -271,6 +272,10 @@ async def register_document(
     documents, because the second upload's content may differ from what the
     first one has since become.
     """
+    if title is not None:
+        fields, body = parse_document(text)
+        fields['title'] = title
+        text = f'---\n{yaml.safe_dump(fields, sort_keys=False)}---\n{body}'
     frontmatter = validate_document_upload(text)
     # The title, not the upload's filename: the filename is often "Untitled
     # 3.md" or a temp name, while the title is what the user actually called

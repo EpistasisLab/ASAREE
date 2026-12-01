@@ -22,7 +22,35 @@ export interface PackageImport {
     warnings?: string[]
     compatibility?: string[]
     diagnostics?: { kind: string; id: string; status: string; reason?: string }[]
+    conflicts?: ImportResourceConflict[]
   }
+}
+
+export interface ImportResourceCandidate {
+  id: string
+  name: string
+  contents_match: boolean | null
+  reuse_reason: string | null
+  fingerprint: string
+}
+
+export interface ImportResourceConflict {
+  key: string
+  kind: 'dataset' | 'skill' | 'persona' | 'knowledge' | 'mcp'
+  source_id: string
+  name: string
+  proposed_name: string
+  message: string
+  candidates: ImportResourceCandidate[]
+}
+
+export interface ImportResourceChoice {
+  kind: ImportResourceConflict['kind']
+  source_id: string
+  action: 'reuse' | 'rename'
+  destination_id?: string
+  fingerprint?: string
+  name?: string
 }
 
 export interface PackageFile {

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from test_package_import_validation import package
 
 from asaree.api import package_imports as api
@@ -65,3 +66,57 @@ async def test_uploaded_zip_can_be_inspected_retried_and_downloaded(tmp_path, up
     content = b''.join([chunk async for chunk in member_response.body_iterator])
     assert content == expected_member
     assert member_response.headers['content-type'] == 'application/octet-stream'
+
+
+def resource_conflict(source=None, existing=None):
+    source, existing = source or str(uuid.uuid4()), existing or str(uuid.uuid4())
+    return {'key': f'skill:{source}', 'kind': 'skill', 'source_id': source, 'name': 'existing-skill',
+        'proposed_name': 'existing-skill', 'message': 'Name already exists',
+        'candidates': [{'id': existing, 'name': 'existing-skill', 'contents_match': True,
+                        'reuse_reason': None, 'fingerprint': 'reviewed-content'}]}
+
+
+async def test_explicit_resource_choice_is_durable_before_revalidation(upload_job):
+    job, db, _ = upload_job
+    conflict = resource_conflict()
+    job.status, job.generation = 'review_required', 0
+    job.preflight = {'conflicts': [conflict]}
+    recorded = []
+    db.get, db.add = AsyncMock(return_value=None), recorded.append
+    response = await api.resolve_resources(job.id, api.ResourceChoices(choices=[api.ResourceChoice(
+        kind='skill', source_id=conflict['source_id'], action='reuse',
+        destination_id=uuid.UUID(conflict['candidates'][0]['id']), fingerprint='reviewed-content')]),
+        db, SimpleNamespace(id=job.owner_id))
+    assert response['status'] == 'validating' and job.generation == 1
+    assert len(recorded) == 1 and recorded[0].kind == 'resource_choice'
+    assert recorded[0].provenance['action'] == 'reuse'
+    assert str(recorded[0].local_id) == conflict['candidates'][0]['id']
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.parametrize('fault', ['foreign', 'changed', 'incompatible', 'duplicate', 'unknown', 'empty-name'])
+async def test_resource_choices_are_validated_before_any_write(upload_job, fault):
+    job, db, _ = upload_job
+    conflict = resource_conflict()
+    job.status, job.generation = 'review_required', 0
+    job.preflight = {'conflicts': [conflict]}
+    recorded = []
+    db.get, db.add = AsyncMock(return_value=None), recorded.append
+    choice = api.ResourceChoice(kind='skill', source_id=conflict['source_id'], action='reuse',
+        destination_id=uuid.UUID(conflict['candidates'][0]['id']), fingerprint='reviewed-content')
+    if fault == 'foreign':
+        choice.destination_id = uuid.uuid4()
+    elif fault == 'changed':
+        choice.fingerprint = 'stale-content'
+    elif fault == 'incompatible':
+        conflict['candidates'][0]['reuse_reason'] = 'Different pinned data'
+    elif fault == 'unknown':
+        choice.source_id = str(uuid.uuid4())
+    elif fault == 'empty-name':
+        choice.action, choice.name = 'rename', ' '
+    choices = [choice, choice] if fault == 'duplicate' else [choice]
+    with pytest.raises(HTTPException):
+        await api.resolve_resources(job.id, api.ResourceChoices(choices=choices), db, SimpleNamespace(id=job.owner_id))
+    assert not recorded and job.status == 'review_required'
+    db.get.assert_not_awaited()
+    db.commit.assert_not_awaited()

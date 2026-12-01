@@ -58,3 +58,26 @@ it.each(['Hash mismatch', 'Could not import 2 resources:\n• Could not register
   expect(imported).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: 'Retry import' })).toBeInTheDocument()
 })
+
+it('pauses for duplicate resource choices and continues into the completed draft', async () => {
+  const conflict = { key: 'skill:source', kind: 'skill' as const, source_id: 'source', name: 'source-skill',
+    proposed_name: 'source-skill', message: 'A resource with this name already exists.',
+    candidates: [{ id: 'existing', name: 'source-skill', fingerprint: 'reviewed', contents_match: true, reuse_reason: null }] }
+  const job = { id: 'import', status: 'review_required', experiment_id: null, error: null,
+    progress: {}, preflight: { conflicts: [conflict] } } as PackageImport
+  vi.spyOn(packageImportsApi, 'create').mockResolvedValue(job)
+  vi.spyOn(packageImportsApi, 'upload').mockResolvedValue(job)
+  vi.spyOn(packageImportsApi, 'get').mockResolvedValue(job)
+  const resolve = vi.spyOn(packageImportsApi, 'resolveResources').mockResolvedValue({ ...job,
+    status: 'completed', experiment_id: 'restored' })
+  const { imported } = show()
+  fireEvent.change(screen.getByLabelText('Experiment definition'), { target: { files: [new File(['x'], 'experiment.zip')] } })
+  fireEvent.click(screen.getByRole('button', { name: 'Create experiment' }))
+  expect(await screen.findByRole('region', { name: 'Resolve duplicate resources' })).toBeInTheDocument()
+  expect(imported).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('radio', { name: 'Use existing “source-skill”' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Continue import' }))
+  await waitFor(() => expect(imported).toHaveBeenCalledWith('restored'))
+  expect(resolve).toHaveBeenCalledWith('import', [{ kind: 'skill', source_id: 'source', action: 'reuse',
+    destination_id: 'existing', fingerprint: 'reviewed' }])
+})

@@ -127,6 +127,8 @@ async def test_durable_crash_retry_cancel_cleanup_and_ownership(import_databases
         nonlocal resource_commits
         async with resources.begin() as db:
             yield db
+        if kwargs.get('reason') == 'review owned resource conflicts without registration':
+            return
         resource_commits += 1
         if resource_commits == kill_after_resource_commit:
             raise WorkerKilled()
@@ -172,7 +174,7 @@ async def test_durable_crash_retry_cancel_cleanup_and_ownership(import_databases
     assert imports.archive_path(job.id).is_file()
     async with resources.begin() as db:
         assert await db.scalar(select(func.count()).select_from(Skill)) == 1
-    # Importing the same skill again fails, just like a normal registration.
+    # Reimporting the same skill pauses for an explicit reuse/new-name decision.
     async with product.begin() as db:
         collision = PackageImport(id=uuid.uuid4(), owner_id=owner.id, request_key='same-bytes-new-request',
             status='validating', preflight={}, progress={}, expires_at=datetime.now(UTC) + timedelta(days=1))
@@ -183,11 +185,46 @@ async def test_durable_crash_retry_cancel_cleanup_and_ownership(import_databases
     await imports.execute_package_import({}, str(collision.id))
     async with product.begin() as db:
         rejected = await db.get(PackageImport, collision.id)
-        assert rejected.status == 'failed'
-        assert 'Could not register skill "retained-skill"' in rejected.error
-        assert 'already registered' in rejected.error
+        assert rejected.status == 'review_required'
+        conflict = rejected.preflight['conflicts'][0]
+        candidate = conflict['candidates'][0]
+        assert conflict['name'] == 'retained-skill' and candidate['contents_match'] is True
         assert rejected.experiment_id is None
         assert await db.scalar(select(func.count()).select_from(ResearchExperiment)) == 1
+        await api.resolve_resources(collision.id, api.ResourceChoices(choices=[api.ResourceChoice(
+            kind='skill', source_id=conflict['source_id'], action='reuse',
+            destination_id=uuid.UUID(candidate['id']), fingerprint=candidate['fingerprint'])]), db, owner)
+    async with resources.begin() as db:
+        existing = await db.get(Skill, uuid.UUID(candidate['id']))
+        assert await import_visibility.active_resources([existing]) == [existing]
+        assert await import_visibility.resource_active(existing.id)
+    await imports.execute_package_import({}, str(collision.id))
+    kill_after_resource_commit = resource_commits + 2
+    with pytest.raises(WorkerKilled):
+        await imports.execute_package_import({}, str(collision.id))
+    kill_after_resource_commit = None
+    from asaree.services import skill_references
+
+    @asynccontextmanager
+    async def readable_resources(**kwargs):
+        async with resources.begin() as db:
+            yield db
+
+    monkeypatch.setattr(skill_references, 'system_session', readable_resources)
+    async with product.begin() as db:
+        staged_reuse = await db.get(PackageImport, collision.id)
+        assert staged_reuse.status == 'activating'
+        await skill_references._validate_ids(db, owner.id, {uuid.UUID(candidate['id'])})
+    await imports.execute_package_import({}, str(collision.id))
+    async with product.begin() as db:
+        reused = await db.get(PackageImport, collision.id)
+        assert reused.status == 'completed', reused.error
+        assert await db.scalar(select(func.count()).select_from(ResearchExperiment)) == 2
+        mapping = await db.get(ImportedIdentity, (collision.id, 'skill', conflict['source_id']))
+        assert str(mapping.local_id) == candidate['id'] and mapping.provenance['reused'] is True
+    async with resources.begin() as db:
+        assert await db.scalar(select(func.count()).select_from(Skill)) == 1
+        assert (await db.get(Skill, mapping.local_id)).deleted_at is None
     # A different skill can be imported, including recovery after visibility activation.
     async with product.begin() as db:
         repeated = PackageImport(id=uuid.uuid4(), owner_id=owner.id, request_key='different-skill',
@@ -233,17 +270,85 @@ async def test_durable_crash_retry_cancel_cleanup_and_ownership(import_databases
     await imports.execute_package_import({}, str(cancelled.id))
     async with product.begin() as db:
         assert (await db.get(PackageImport, cancelled.id)).status == 'cancelled'
-        assert await db.scalar(select(func.count()).select_from(ResearchExperiment)) == 2
+        assert await db.scalar(select(func.count()).select_from(ResearchExperiment)) == 3
     await imports.relay_imports({})
     assert not imports.directory(cancelled.id).exists()
     async with resources.begin() as db:
         assert await db.scalar(select(func.count()).select_from(Skill)) == 2
 
 
-def registration_failures_package(tmp_path, names):
+async def test_activation_name_race_returns_to_review_and_accepts_a_new_name(
+    import_databases, tmp_path, monkeypatch,
+):
+    product, resources = import_databases
+    settings = storage_settings(tmp_path / 'storage')
+    monkeypatch.setattr('asaree.config.get_settings', lambda: settings)
+    monkeypatch.setattr('asaree.services.managed_storage.get_settings', lambda: settings)
+
+    @asynccontextmanager
+    async def product_session():
+        async with product.begin() as db:
+            yield db
+
+    @asynccontextmanager
+    async def resource_session(**kwargs):
+        async with resources.begin() as db:
+            yield db
+
+    monkeypatch.setattr(imports, 'get_session', product_session)
+    monkeypatch.setattr(imports, 'system_session', resource_session)
+    async with product.begin() as db:
+        owner = User(email='race@example.test', hashed_password='test', display_name='Importer')
+        db.add(owner)
+    async with product.begin() as db:
+        job = PackageImport(id=uuid.uuid4(), owner_id=owner.id, request_key='name-race',
+            status='validating', preflight={}, progress={}, expires_at=datetime.now(UTC) + timedelta(days=1))
+        db.add(job)
+    write_archive(job, imports.directory(job.id), skill_name='racing-skill')
+    activate = imports.activate_resources
+    inserted = False
+    competing_id = uuid.uuid4()
+
+    async def create_competing_registration(current, choices=None):
+        nonlocal inserted
+        if not inserted:
+            inserted = True
+            async with resources.begin() as db:
+                db.add(Skill(id=competing_id, owner_id=owner.id, name='racing-skill',
+                    description='Concurrent registration', body='Keep this resource'))
+        await activate(current, choices)
+
+    monkeypatch.setattr(imports, 'activate_resources', create_competing_registration)
+    await imports.execute_package_import({}, str(job.id))
+    await imports.execute_package_import({}, str(job.id))
+    async with product.begin() as db:
+        review = await db.get(PackageImport, job.id)
+        assert review.status == 'review_required', review.error
+        assert review.experiment_id is None
+        assert await db.scalar(select(func.count()).select_from(ResearchExperiment)) == 0
+        conflict = review.preflight['conflicts'][0]
+        assert conflict['candidates'][0]['id'] == str(competing_id)
+        await api.resolve_resources(job.id, api.ResourceChoices(choices=[api.ResourceChoice(kind='skill',
+            source_id=conflict['source_id'], action='rename', name='racing-skill-imported')]), db, owner)
+    async with resources.begin() as db:
+        assert await db.scalar(select(func.count()).select_from(Skill)) == 1
+    await imports.execute_package_import({}, str(job.id))
+    await imports.execute_package_import({}, str(job.id))
+    async with product.begin() as db:
+        done = await db.get(PackageImport, job.id)
+        assert done.status == 'completed', done.error
+        assert await db.scalar(select(func.count()).select_from(ResearchExperiment)) == 1
+    async with resources.begin() as db:
+        assert set((await db.scalars(select(Skill.name))).all()) == {'racing-skill', 'racing-skill-imported'}
+        competing = await db.get(Skill, competing_id)
+        assert competing.body == 'Keep this resource' and competing.deleted_at is None
+
+
+def registration_failures_package(tmp_path):
     from test_package_import_validation import package
 
-    skills = [(str(uuid.uuid4()), name) for name in [*names, 'new-skill', 'new-skill']]
+    skills = [(str(uuid.uuid4()), name) for name in [
+        *[f'invalid-skill-{index:02}' for index in range(25)], 'new-skill-one', 'new-skill-two']]
     datasets = [(str(uuid.uuid4()), name, target) for name, target in (
         ('Valid dataset', 'y'), ('Invalid dataset', 'missing'))]
     knowledge = [(str(uuid.uuid4()), name, content) for name, content in (
@@ -254,7 +359,8 @@ def registration_failures_package(tmp_path, names):
         raw = writer.staging / 'resource'
         for source, name in skills:
             writer.json(f'resources/skill-metadata/{source}.json', {'id': source, 'name': name})
-            raw.write_text(f'---\nname: {name}\ndescription: Import me\n---\nInstructions')
+            raw.write_text('Missing frontmatter' if name.startswith('invalid-skill-') else
+                           f'---\nname: {name}\ndescription: Import me\n---\nInstructions')
             writer.add(raw, f'resources/skills/{source}/SKILL.md', identity=source, provenance='captured_at_download')
             writer.dependency(source, 'skill', 'captured_at_download', directory=f'resources/skills/{source}')
         pins = []
@@ -330,7 +436,7 @@ async def test_all_registration_failures_are_reported_and_successful_resources_a
         job = PackageImport(id=uuid.uuid4(), owner_id=owner.id, request_key='batch-errors',
             status='validating', preflight={}, progress={}, expires_at=datetime.now(UTC) + timedelta(days=1))
         db.add(job)
-    archive = registration_failures_package(tmp_path, names)
+    archive = registration_failures_package(tmp_path)
     shutil.copyfile(archive, imports.archive_path(job.id))
     await imports.execute_package_import({}, str(job.id))
     async with product.begin() as db:
@@ -342,8 +448,8 @@ async def test_all_registration_failures_are_reported_and_successful_resources_a
         assert failed.status == 'failed'
         assert failed.error.startswith('Could not import 27 resources:'), failed.error
         assert len(failed.error) > 2000  # Every error survives persistence, beyond the old single-error limit.
-        assert all(f'"{name}"' in failed.error for name in [*names, 'new-skill',
-                                                          'Invalid dataset', 'Invalid knowledge'])
+        assert all(f'"{name}"' in failed.error for name in [
+            *[f'invalid-skill-{index:02}' for index in range(25)], 'Invalid dataset', 'Invalid knowledge'])
         assert failed.experiment_id is None
         for model in (ResearchExperiment, RegisteredDataset, ImportedIdentity):
             assert await db.scalar(select(func.count()).select_from(model)) == 0

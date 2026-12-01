@@ -29,6 +29,7 @@ from asaree.models.protocol import Protocol
 from asaree.models.protocol_revision import ProtocolRevision
 from asaree.models.protocol_run import ProtocolRun
 from asaree.models.skill_reference import SkillReference
+from asaree.services.import_visibility import staged_registration
 
 IMMUTABLE_MESSAGE = "Registered skills are immutable in ASAREE. Register a new skill with a different name instead."
 
@@ -156,7 +157,7 @@ async def _validate_ids(db: AsyncSession, owner_id: uuid.UUID, identifiers: set[
         return
     if await db.scalar(select(ImportedIdentity.local_id).join(PackageImport).where(
         ImportedIdentity.kind == "skill", ImportedIdentity.local_id.in_(identifiers),
-        PackageImport.status != "completed",
+        PackageImport.status != "completed", staged_registration(),
     ).limit(1)):
         raise SkillUnavailableError("A selected skill belongs to an incomplete package import.")
     async with system_session(reason="validate ASAREE registered skill references") as resources:

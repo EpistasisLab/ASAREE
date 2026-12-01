@@ -8,7 +8,7 @@ import uuid
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 import jwt
@@ -30,6 +30,19 @@ router = APIRouter(prefix='/experiment-package-imports', tags=['experiment-packa
 
 class Create(BaseModel):
     request_key: str = Field(min_length=1, max_length=100)
+
+
+class ResourceChoice(BaseModel):
+    kind: Literal['dataset', 'skill', 'persona', 'knowledge', 'mcp']
+    source_id: str = Field(min_length=1, max_length=255)
+    action: Literal['reuse', 'rename']
+    destination_id: uuid.UUID | None = None
+    fingerprint: str | None = None
+    name: str | None = Field(default=None, max_length=255)
+
+
+class ResourceChoices(BaseModel):
+    choices: list[ResourceChoice] = Field(min_length=1, max_length=100000)
 
 
 def payload(job: PackageImport) -> dict[str, Any]:
@@ -137,6 +150,53 @@ async def retry(identifier: uuid.UUID, db: DbSession, user: CurrentUser) -> dict
         raise HTTPException(409, 'Upload archive bytes first')
     # Durable deterministic identities prevent duplicates after interruption.
     job.status, job.error = 'validating', None
+    job.generation += 1
+    await db.commit()
+    return payload(job)
+
+
+@router.post('/{identifier}/resolutions', status_code=202)
+async def resolve_resources(identifier: uuid.UUID, command: ResourceChoices,
+                            db: DbSession, user: CurrentUser) -> dict[str, Any]:
+    job = await owned(db, identifier, user.id, lock=True)
+    if job.status != 'review_required' or job.expires_at <= datetime.now(UTC):
+        raise HTTPException(409, 'Only an unexpired import awaiting review can be resolved.')
+    conflicts = {item['key']: item for item in job.preflight.get('conflicts', [])}
+    seen = set()
+    # Validate the complete request before changing any durable choices.
+    selected = []
+    for choice in command.choices:
+        key = f'{choice.kind}:{choice.source_id}'
+        if key in seen or key not in conflicts:
+            raise HTTPException(422, 'Choose each pending resource once.')
+        seen.add(key)
+        if choice.action == 'reuse':
+            candidate = next((candidate for candidate in conflicts[key]['candidates']
+                if candidate['id'] == str(choice.destination_id)), None)
+            if candidate is None or candidate['reuse_reason']:
+                raise HTTPException(422, 'Choose an available, compatible existing resource.')
+            if candidate['fingerprint'] != choice.fingerprint:
+                raise HTTPException(409, 'The resource review changed. Refresh and choose again.')
+            local_id = uuid.UUID(candidate['id'])
+            provenance = {'action': 'reuse', 'destination_id': str(local_id),
+                          'fingerprint': candidate['fingerprint']}
+        else:
+            name = (choice.name or '').strip()
+            if not name:
+                raise HTTPException(422, 'Enter a new resource name.')
+            kind = 'mcp' if choice.kind == 'knowledge' else choice.kind
+            local_id = uuid.uuid5(job.id, f'{kind}:{choice.source_id}')
+            provenance = {'action': 'rename', 'name': name}
+        selected.append((key, local_id, provenance))
+    for key, local_id, provenance in selected:
+        row = await db.get(ImportedIdentity, (job.id, 'resource_choice', key))
+        if row is None:
+            db.add(ImportedIdentity(import_id=job.id, kind='resource_choice', source_id=key,
+                                   local_id=local_id, provenance=provenance))
+        else:
+            row.local_id, row.provenance = local_id, provenance
+    job.status, job.error = 'validating', None
+    job.progress = {'phase': 'validating_choices'}
     job.generation += 1
     await db.commit()
     return payload(job)

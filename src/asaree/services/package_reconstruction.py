@@ -16,7 +16,6 @@ from motoro.models.database import system_session
 from motoro.models.mcp_server import MCPServerConfig
 from motoro.models.skill import Skill
 from motoro.services import mcp_service, skill_service
-from motoro.services.skill_service import MAX_BUNDLE_BYTES, MAX_BUNDLE_FILES, SkillFormatError
 from sqlalchemy import select
 from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,9 +27,11 @@ from asaree.models.factorial_cell import FactorialCell
 from asaree.models.factorial_replicate_result import FactorialReplicateResult
 from asaree.models.package_import import ImportedIdentity, PackageImport
 from asaree.models.protocol import Protocol
+from asaree.services import package_conflicts
 from asaree.services.datasets import create_dataset, discard_registration_files, register_dataset_split
 from asaree.services.experiment_packages import node_variants, portable_definition
 from asaree.services.experiments import create_experiment_with_available_name, set_experiment_datasets
+from asaree.services.package_resources import bundle_name, knowledge_files, knowledge_kind, skill_bundle
 from asaree.services.package_validation import (
     Limits,
     PackageError,
@@ -68,20 +69,10 @@ class RegistrationBatchError(PackageError):
         super().__init__(f'Could not import {len(errors)} {label}:\n' + '\n'.join(f'• {error}' for error in errors))
 
 
-def knowledge_files(root: Path) -> list[tuple[str, str]]:
-    from asaree.services import okf_bundles
-
-    paths = [payload_path(root, path.relative_to(root).as_posix()) for path in root.rglob('*') if path.is_file()]
-    if len(paths) > okf_bundles.MAX_UPLOAD_FILES or sum(path.stat().st_size for path in paths) > (
-        okf_bundles.MAX_UPLOAD_BYTES
-    ):
-        raise ValueError('Knowledge files exceed the normal upload count or size limit.')
-    return [(path.relative_to(root).as_posix(), path.read_bytes().decode('utf-8')) for path in paths]
-
-
 class Reconstruction:
     def __init__(self, db: AsyncSession, job: PackageImport, root: Path, limits: Limits,
-                 *, progress: Any = None, io: Any = None, stopping: threading.Event | None = None):
+                 *, progress: Any = None, io: Any = None, stopping: threading.Event | None = None,
+                 choices: dict[str, dict[str, Any]] | None = None):
         self.db, self.job, self.root, self.limits = db, job, root, limits
         self.progress, self.io = progress, io or asyncio.to_thread
         self.stopping = stopping or threading.Event()
@@ -91,6 +82,27 @@ class Reconstruction:
         self.knowledge_paths: dict[str, str] = {}
         self.runtime_bindings: dict[str, str] = {}
         self._registration_keys: list[tuple[str, str]] | None = None
+        self.choices = choices or {}
+        self._source_resources: dict[str, package_conflicts.Resource] | None = None
+        self.reused_datasets: set[str] = set()
+        self.persona_configs: dict[str, dict[str, Any]] = {}
+
+    def selected_name(self, kind: str, source: str, original: str) -> str:
+        choice = self.choices.get(f'{kind}:{source}', {})
+        return choice['name'] if choice.get('action') == 'rename' else original
+
+    async def reuse(self, kind: str, source: str, motoro: AsyncSession) -> Any:
+        key = f'{kind}:{source}'
+        choice = self.choices.get(key, {})
+        if choice.get('action') != 'reuse':
+            return None
+        if self._source_resources is None:
+            self._source_resources = {resource.key: resource for resource in await self.io(
+                package_conflicts.source_resources, self.root, self.limits)}
+        if key not in self._source_resources:
+            raise PackageError('The selected resource is not part of this package.')
+        return await package_conflicts.resolve_reuse(self.db, motoro, self.job,
+            self._source_resources[key], choice, self.root, self.limits)
 
     @asynccontextmanager
     async def registration(self, resources: AsyncSession, errors: list[str], kind: str,
@@ -135,6 +147,8 @@ class Reconstruction:
 
     def map(self, kind: str, source_id: Any, *, local_id: uuid.UUID | None = None, **provenance: Any) -> uuid.UUID:
         key = kind, str(source_id)
+        if key in self.maps:
+            return uuid.UUID(self.maps[key])
         local = local_id or identity(self.job, 'mcp' if kind == 'knowledge' else kind, str(source_id))
         if key not in self.maps:
             self.db.add(ImportedIdentity(import_id=self.job.id, kind=kind, source_id=str(source_id),
@@ -155,10 +169,19 @@ class Reconstruction:
             source = self.read(path.relative_to(self.root).as_posix())
             config = source['config']
             async with self.registration(self.db, errors, 'persona', source['name']):
-                local = self.map('persona', source['id'], source=source)
-                await create_persona(self.db, identifier=local, owner_id=self.job.owner_id,
-                    name=source['name'], prompt=config.get('persona_text') or '',
-                    description=config.get('persona_description'), source_filename=config.get('persona_file'))
+                persona = await self.reuse('persona', source['id'], self.db)
+                if persona is not None:
+                    local = self.map('persona', source['id'], local_id=persona.id, source=source, reused=True)
+                else:
+                    local = self.map('persona', source['id'], source=source)
+                    persona = await create_persona(self.db, identifier=local, owner_id=self.job.owner_id,
+                        name=self.selected_name('persona', source['id'], source['name']),
+                        prompt=config.get('persona_text') or '', description=config.get('persona_description'),
+                        source_filename=config.get('persona_file'))
+                self.persona_configs[source['id']] = {'persona_text': persona.prompt, 'persona_label': persona.name,
+                    'persona_description': persona.description, 'persona_file': persona.source_filename,
+                    'persona_sources': [{'id': str(local), 'revision': persona.revision,
+                        'prompt_sha256': hashlib.sha256(persona.prompt.encode()).hexdigest()}]}
         if errors:
             raise RegistrationBatchError(errors)
 
@@ -179,12 +202,21 @@ class Reconstruction:
             metadata = self.read(metadata_path) if payload_path(self.root, metadata_path).exists() else pin
             name = metadata.get('name') or pin.get('dataset_name') or 'Imported dataset'
             async with self.registration(self.db, errors, 'dataset', name):
-                local = self.map('dataset', source, pin=pin)
                 raw = next((dep for dep in records(self.root / 'dependencies.jsonl', self.limits)
                     if dep.get('kind') == 'dataset_file' and dep.get('dataset_id') == source
                     and dep.get('role') == 'raw_artifact' and dep.get('status') == 'included'), None)
                 if raw is None:
                     raise ValueError('The package does not contain the original dataset file.')
+                reused = await self.reuse('dataset', source, self.db)
+                if reused is not None:
+                    local = self.map('dataset', source, local_id=reused.id, pin=pin, reused=True)
+                    self.map('artifact', raw['id'], local_id=reused.raw_artifact.id, dependency=raw, reused=True)
+                    self.reused_datasets.add(source)
+                    self.names['dataset', source] = reused.name
+                    if local not in dataset_ids:
+                        dataset_ids.append(local)
+                    continue
+                local = self.map('dataset', source, pin=pin)
                 raw_path = payload_path(self.root, raw['file'])
                 if await self.db.get(RegisteredDataset, local) is not None:
                     raise ValueError('This import already has a dataset registration; retry activation instead.')
@@ -192,7 +224,7 @@ class Reconstruction:
                 # its product transaction, using only this request's unused ID.
                 await self.io(discard_registration_files, local)
                 dataset = await create_dataset(self.db, identifier=local, owner_id=self.job.owner_id,
-                    name=name, csv_bytes=await self.io(raw_path.read_bytes),
+                    name=self.selected_name('dataset', source, name), csv_bytes=await self.io(raw_path.read_bytes),
                     description=pin.get('description', metadata.get('description')),
                     dictionary_json=pin.get('dictionary_json', metadata.get('dictionary_json')),
                     target_column=pin.get('target_column', metadata.get('target_column')))
@@ -218,7 +250,6 @@ class Reconstruction:
             if registered_dataset is None:
                 raise PackageError('Dataset registration disappeared')
             async with self.registration(self.db, errors, 'dataset split', source['id']):
-                local = self.map('split', source['id'], source=source)
                 partitions = []
                 for key in ('train_artifact_id', 'test_artifact_id'):
                     dep = next((dep for dep in records(self.root / 'dependencies.jsonl', self.limits)
@@ -228,6 +259,17 @@ class Reconstruction:
                         role = key.removesuffix('_artifact_id')
                         raise ValueError(f'The package does not contain the {role} partition.')
                     partitions.append(dep)
+                if source['dataset_id'] in self.reused_datasets:
+                    split = registered_dataset.current_split
+                    if split is None:
+                        raise ValueError('The selected existing dataset no longer has its matching split.')
+                    self.map('split', source['id'], local_id=split.id, source=source, reused=True)
+                    for dep, artifact in zip(partitions, (split.train_artifact, split.test_artifact), strict=True):
+                        if artifact is None:
+                            raise ValueError('The selected existing dataset split is unavailable.')
+                        self.map('artifact', dep['id'], local_id=artifact.id, dependency=dep, reused=True)
+                    continue
+                local = self.map('split', source['id'], source=source)
                 await register_dataset_split(self.db, registered_dataset,
                     payload_path(self.root, partitions[0]['file']), payload_path(self.root, partitions[1]['file']),
                     identifier=local, **fields)
@@ -240,6 +282,8 @@ class Reconstruction:
         # Only pinned whole-dataset selections become local defaults. Original
         # selections remain unsplit even if another source default now exists.
         for pin in bindings.get('inputs', []):
+            if pin['dataset_id'] in self.reused_datasets:
+                continue
             if ('dataset', pin['dataset_id']) not in self.maps:
                 continue
             loaded = await self.db.get(RegisteredDataset, uuid.UUID(self.maps['dataset', pin['dataset_id']]))
@@ -274,16 +318,35 @@ class Reconstruction:
             source = document(metadata, self.limits) if metadata.exists() else {'id': source_id}
             name = source.get('name', source_id)
             async with self.registration(motoro, errors, 'skill', name):
-                local = self.map('skill', source_id, source=source)
                 bundle, file_dependencies = self.skill_bundle(dep)
+                reused = await self.reuse('skill', source_id, motoro)
+                if reused is not None:
+                    self.map('skill', source_id, local_id=reused.id, source=source, reused=True)
+                    for resource in reused.files:
+                        file_dep = file_dependencies.get(resource.path)
+                        if file_dep:
+                            self.map('skill_file', file_dep['id'], local_id=resource.id,
+                                     dependency=file_dep, reused=True)
+                    self.names['skill', source_id] = reused.name
+                    continue
+                local = self.map('skill', source_id, source=source)
                 skill = await motoro.get(Skill, local)
                 if skill is not None:
                     if skill.owner_id != self.job.owner_id or skill.is_system:
                         raise ValueError('The staged skill does not belong to this import request.')
                     skill_service.parse_skill_bundle(bundle)
                 else:
-                    skill = await skill_service.create_skill_from_bundle(bundle, db=motoro, identifier=local,
-                        owner_id=self.job.owner_id, source_filename=source.get('source_filename'))
+                    selected_name = self.selected_name('skill', source_id, name)
+                    if selected_name != name:
+                        parsed = skill_service.parse_skill_bundle(bundle)
+                        skill = await skill_service.create_skill(name=selected_name,
+                            description=parsed.skill.description,
+                            body=parsed.skill.body, frontmatter=parsed.skill.frontmatter, files=parsed.files,
+                            db=motoro, identifier=local, owner_id=self.job.owner_id,
+                            source_filename=source.get('source_filename'))
+                    else:
+                        skill = await skill_service.create_skill_from_bundle(bundle, db=motoro, identifier=local,
+                            owner_id=self.job.owner_id, source_filename=source.get('source_filename'))
                 for resource in skill.files:
                     file_dep = file_dependencies[resource.path]
                     self.map('skill_file', file_dep['id'], local_id=resource.id, dependency=file_dep)
@@ -298,32 +361,7 @@ class Reconstruction:
             raise RegistrationBatchError(errors)
 
     def skill_bundle(self, dep: dict[str, Any]) -> tuple[list[tuple[str, bytes]], dict[str, dict[str, Any]]]:
-        directory = dep['directory']
-        entrypoint = payload_path(self.root, f'{directory}/SKILL.md')
-        if entrypoint.stat().st_size > self.limits.document:
-            raise SkillFormatError('Skill entrypoint exceeds resource limit')
-        files = [('SKILL.md', entrypoint.read_bytes())]
-        identifiers = {}
-        total = 0
-        for record in records(self.root / 'files.jsonl', self.limits):
-            if not record['path'].startswith(directory + '/') or record['path'] == f'{directory}/SKILL.md':
-                continue
-            relative = record['path'][len(directory) + 1:]
-            path = payload_path(self.root, record['path'])
-            total += path.stat().st_size
-            if len(files) > MAX_BUNDLE_FILES or total > MAX_BUNDLE_BYTES:
-                raise SkillFormatError('Skill bundle exceeds the normal file count or size registration limit.')
-            file_dep = next((entry for entry in records(self.root / 'dependencies.jsonl', self.limits)
-                if entry.get('kind') == 'skill_file' and entry.get('file') == record['path']
-                and entry.get('status') == 'included'), None)
-            if file_dep is None:
-                if self.read('manifest.json')['schema_version'] >= 2:
-                    raise PackageError('Missing structured Skill file metadata')
-                file_dep = {'id': record['source_id'], 'skill_id': dep['id'], 'file': record['path'],
-                    'relative_path': relative, 'source_encoding': 'legacy.unknown', 'source_position': 'legacy.unknown'}
-            identifiers[relative] = file_dep
-            files.append((relative, path.read_bytes()))
-        return files, identifiers
+        return skill_bundle(self.root, dep, self.limits)
 
     async def servers(self, motoro: AsyncSession) -> None:
         from asaree.services import okf_bundles, okf_documents
@@ -344,9 +382,26 @@ class Reconstruction:
                 raise PackageError('Knowledge directory and identity disagree')
             name = source['name']
             async with self.registration(motoro, errors, 'knowledge' if included else 'MCP server', name):
+                reused = await self.reuse('knowledge' if included else 'mcp', source_id, motoro)
+                if reused is not None:
+                    self.map('mcp', source_id, local_id=reused.id, source=source, reused=True)
+                    self.names['mcp', source_id] = reused.name
+                    if included:
+                        self.map('knowledge', source_id, local_id=reused.id,
+                            directory=included['directory'], reused=True)
+                        stored = okf_bundles.bundle_path_from_command(reused.command)
+                        if stored is None:
+                            raise ValueError('The existing knowledge location is unavailable.')
+                        self.knowledge_paths[source_id] = stored
+                    else:
+                        self.runtime_bindings[source_id] = str(reused.id)
+                        self.db.add(ImportedIdentity(import_id=self.job.id, kind='runtime_mcp', source_id=source_id,
+                            local_id=reused.id, provenance={'selection': 'reuse', 'reused': True}))
+                    continue
                 local = self.map('mcp', source['id'], source=source)
                 destination_server = None
-                if included is None and source.get('service_identity'):
+                if (included is None and source.get('service_identity')
+                    and not self.choices.get(f'mcp:{source_id}')):
                     authorized = list((await motoro.scalars(select(MCPServerConfig).where(
                         (MCPServerConfig.owner_id == self.job.owner_id) | MCPServerConfig.is_system.is_(True),
                     ))).all())
@@ -360,21 +415,10 @@ class Reconstruction:
                     # The owned requirement identity remains separate from its runtime binding.
                     continue
                 if included is not None:
-                    knowledge_kind = source.get('knowledge_kind')
-                    if knowledge_kind not in {'bundle', 'document'}:
-                        source_graph = self.read('publication/canvas.json')
-                        source_settings = self.read('publication/settings.json')
-                        knowledge_kind = next((
-                            'document' if node.get('type') == 'okf_document' else 'bundle'
-                            for node in source_graph.get('nodes', [])
-                            if node.get('type') in {'okf_bundle', 'okf_document'}
-                            for variant in node_variants(node, source_settings.get('design_spec'))
-                            if source['id'] in {((variant.get('data') or {}).get('config') or {}).get('bundle_id'),
-                                                 ((variant.get('data') or {}).get('config') or {}).get('document_id')}
-                        ), None)
-                    if knowledge_kind is None:
+                    source_kind = knowledge_kind(self.root, source, self.limits)
+                    if source_kind is None:
                         raise ValueError('The package does not identify this knowledge source as a bundle or document.')
-                    namespace = 'documents' if knowledge_kind == 'document' else 'bundles'
+                    namespace = 'documents' if source_kind == 'document' else 'bundles'
                     self.knowledge_namespaces[source['id']] = namespace
                     self.map('knowledge', source['id'], directory=knowledge.relative_to(self.root).as_posix())
                 existing = await motoro.get(MCPServerConfig, local)
@@ -384,21 +428,24 @@ class Reconstruction:
                     server = existing
                 elif included is not None:
                     files = await self.io(knowledge_files, knowledge)
-                    if knowledge_kind == 'document':
+                    if source_kind == 'document':
                         concepts = [(path, text) for path, text in files
                             if '/' not in path and Path(path).stem not in {'index', 'log'}]
                         if len(concepts) != 1:
                             raise ValueError('An OKF document must contain exactly one concept Markdown file.')
                         server = await okf_documents.register_document(owner_id=self.job.owner_id,
-                            text=concepts[0][1], filename=concepts[0][0], db=motoro, identifier=local, connect=False)
+                            text=concepts[0][1], filename=concepts[0][0], db=motoro, identifier=local, connect=False,
+                            title=self.choices.get(f'knowledge:{source_id}', {}).get('name'))
                     else:
-                        folder = included.get('name') or 'knowledge'
+                        folder = bundle_name(
+                            self.selected_name('knowledge', source_id, included.get('name') or 'knowledge'))
                         server = await okf_bundles.register_uploaded_bundle(owner_id=self.job.owner_id,
                             files=[(f'{folder}/{path}', text) for path, text in files],
                             db=motoro, identifier=local, connect=False)
                 else:
                     server = await mcp_service.register_server(db=motoro, identifier=local, connect=False,
-                        owner_id=self.job.owner_id, name=name, transport=source['transport'])
+                        owner_id=self.job.owner_id, name=self.selected_name('mcp', source_id, name),
+                        transport=source['transport'])
                 self.names['mcp', source_id] = server.name
                 # Hide the native row until the product identity ledger commits;
                 # activation removes this marker before completing the request.
@@ -418,9 +465,8 @@ class Reconstruction:
             source = snapshot_identity(config)
             local = self.maps.get(('persona', source))
             if local:
-                result.update(mode='library', persona_id=local, persona_ids=[local],
-                    persona_sources=[{'id': local, 'revision': 1,
-                        'prompt_sha256': hashlib.sha256((config.get('persona_text') or '').encode()).hexdigest()}])
+                result.update(self.persona_configs.get(source, {}))
+                result.update(mode='library', persona_id=local, persona_ids=[local])
         fields = {'dataset': ('dataset_id', 'dataset'), 'skill': ('skill_id', 'skill'),
                   'okf_bundle': ('bundle_id', 'knowledge'), 'okf_document': ('document_id', 'knowledge'),
                   'mcp_tool': ('server_id', 'mcp'), 'mcp_client_tool': ('server_id', 'mcp'),

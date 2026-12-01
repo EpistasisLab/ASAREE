@@ -10,6 +10,8 @@ import { newRequestKey } from '@/lib/requestKey'
 import { FileDropInput } from '@/components/protocol/FileDropInput'
 import type { DesignSpec, MeasurementPlan } from '@/types/experiments'
 import type { ProtocolGraph } from '@/types/protocols'
+import { ImportResourceConflicts } from './ImportResourceConflicts'
+import type { ImportResourceChoice } from '@/types/packageImports'
 
 type JsonRecord = Record<string, unknown>
 
@@ -82,7 +84,12 @@ export function CreateExperimentFromFileDialog({
   const isPackage = file?.name.toLowerCase().endsWith('.zip') ?? false
   const packageJob = useQuery({ queryKey: ['package-import', packageId], enabled: !!packageId,
     queryFn: () => packageImportsApi.get(packageId!),
-    refetchInterval: query => ['completed', 'failed', 'cancelled', 'expired'].includes(query.state.data?.status ?? '') ? false : 1000 })
+    refetchInterval: query => ['completed', 'failed', 'cancelled', 'expired', 'review_required'].includes(query.state.data?.status ?? '') ? false : 1000 })
+  const resolveMutation = useMutation({
+    mutationFn: (choices: ImportResourceChoice[]) => packageImportsApi.resolveResources(packageId!, choices),
+    onSuccess: job => queryClient.setQueryData(['package-import', packageId], job),
+    onError: () => { void packageJob.refetch() },
+  })
   useEffect(() => {
     if (packageJob.data?.status !== 'completed' || !packageJob.data.experiment_id) return
     void queryClient.invalidateQueries({ queryKey: ['experiments'] })
@@ -158,8 +165,9 @@ export function CreateExperimentFromFileDialog({
     }
   }
 
-  const packageActive = !!packageId && !['completed', 'failed', 'cancelled', 'expired'].includes(packageJob.data?.status ?? '')
-  const busy = importMutation.isPending || packageActive
+  const reviewRequired = packageJob.data?.status === 'review_required'
+  const packageActive = !!packageId && !['completed', 'failed', 'cancelled', 'expired', 'review_required'].includes(packageJob.data?.status ?? '')
+  const busy = importMutation.isPending || resolveMutation.isPending || packageActive
   const mutationError = importMutation.error instanceof Error ? importMutation.error.message : null
 
   return (
@@ -177,7 +185,7 @@ export function CreateExperimentFromFileDialog({
             <FileDropInput
               id="experiment-definition-file"
               accept="application/json,.json,application/zip,.zip"
-              disabled={busy}
+              disabled={busy || reviewRequired}
               file={file}
               onChange={(next) => void handleFileSelected(next)}
               placeholder="Drop a JSON or .zip file or click to browse"
@@ -200,8 +208,12 @@ export function CreateExperimentFromFileDialog({
 
             </div>
           )}
-          {packageId && <p role="status" className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-sm">{packageJob.data?.status === 'failed'
+          {packageId && !reviewRequired && <p role="status" className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-sm">{packageJob.data?.status === 'failed'
             ? packageJob.data.error : `Creating experiment… ${packageJob.data?.progress.phase ?? 'Uploading'}`}</p>}
+          {reviewRequired && packageJob.data && <ImportResourceConflicts key={JSON.stringify(packageJob.data.preflight.conflicts)}
+            conflicts={packageJob.data.preflight.conflicts ?? []} busy={resolveMutation.isPending}
+            error={resolveMutation.error?.message ?? packageJob.data.error}
+            onContinue={choices => resolveMutation.mutate(choices)} />}
           {packageJob.error && <p role="alert">{packageJob.error.message}</p>}
           {packageJob.data?.status === 'failed' && <Button variant="outline" onClick={() => {
             void packageImportsApi.command(packageId!, 'retry').then(() => packageJob.refetch())
@@ -217,10 +229,10 @@ export function CreateExperimentFromFileDialog({
           }} disabled={importMutation.isPending}>
             Cancel
           </Button>
-          <Button onClick={() => importMutation.mutate()} disabled={(!isPackage && (!definition || !name.trim())) || busy || !file}>
+          {!reviewRequired && <Button onClick={() => importMutation.mutate()} disabled={(!isPackage && (!definition || !name.trim())) || busy || !file}>
             <Upload className="size-4" />
             {busy ? 'Creating…' : 'Create experiment'}
-          </Button>
+          </Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

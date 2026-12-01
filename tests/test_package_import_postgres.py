@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import threading
 import uuid
 import zipfile
@@ -69,6 +70,17 @@ async def test_imported_skills_follow_normal_owner_name_uniqueness(
     write_archive(job, root)
     inspect(imports.archive_path(job.id), root / 'payload', Limits(), threading.Event())
     importer = Reconstruction(db, job, root / 'payload', Limits())
+    from asaree.services import package_conflicts
+
+    conflicts = await package_conflicts.review(db, resource_db, job, root / 'payload', Limits(), {})
+    if same_owner:
+        assert conflicts[0]['candidates'][0]['id'] == str(existing.id)
+    else:
+        assert not conflicts
+        resource = package_conflicts.source_resources(root / 'payload', Limits())[0]
+        with pytest.raises(ValueError, match='no longer available'):
+            await package_conflicts.resolve_reuse(db, resource_db, job, resource,
+                {'destination_id': str(existing.id), 'fingerprint': 'forged'}, root / 'payload', Limits())
     if same_owner:
         with pytest.raises(PackageError, match='Could not register skill "retained-skill".*already registered'):
             async with db.begin_nested(), resource_db.begin_nested():
@@ -788,6 +800,49 @@ async def test_export_import_independent_owner_and_reexport(
             assert (dependency['encoding'], dependency['position']) == (encoding, position)
         assert not any(name.startswith('results/') or name.endswith('/source.zip') for name in reexport.namelist())
     assert manifest['schema_version'] == 2
+    # Reimport on the destination: reuse every matching registration, preserve
+    # pinned inputs, and prove cancellation cannot delete shared library assets.
+    from asaree.services import import_visibility, package_conflicts
+
+    reused_job = PackageImport(id=uuid.uuid4(), owner_id=destination_owner.id, request_key=uuid.uuid4().hex,
+        status='queued', preflight={}, progress={}, expires_at=datetime.now(UTC) + timedelta(days=1))
+    db.add(reused_job)
+    await db.flush()
+    reused_root = imports.directory(reused_job.id)
+    reused_root.mkdir(parents=True)
+    shutil.copyfile(root / 'second.zip', imports.archive_path(reused_job.id))
+    reused_job.preflight = inspect(imports.archive_path(reused_job.id), reused_root / 'payload', Limits(),
+                                   threading.Event())
+    reused_job.sha256 = hashlib.sha256(imports.archive_path(reused_job.id).read_bytes()).hexdigest()
+    conflicts = await package_conflicts.review(db, resource_db, reused_job, reused_root / 'payload', Limits(), {})
+    assert {item['kind'] for item in conflicts} >= {'dataset', 'skill', 'knowledge'}
+    choices = {}
+    for conflict in conflicts:
+        compatible = next(candidate for candidate in conflict['candidates'] if not candidate['reuse_reason'])
+        choices[conflict['key']] = {'action': 'reuse', 'destination_id': compatible['id'],
+                                    'fingerprint': compatible['fingerprint']}
+    assert await package_conflicts.review(db, resource_db, reused_job, reused_root / 'payload', Limits(), choices) == []
+    count_datasets = await db.scalar(select(func.count()).select_from(RegisteredDataset))
+    count_skills = await resource_db.scalar(select(func.count()).select_from(Skill))
+    count_servers = await resource_db.scalar(select(func.count()).select_from(MCPServerConfig))
+    split_before = local_dataset.current_split_id
+    restored = Reconstruction(db, reused_job, reused_root / 'payload', Limits(), choices=choices)
+    reused_job.experiment_id = await restored.activate(resource_db)
+    await imports.activate_resources(reused_job, choices)
+    await db.flush()
+    assert local_dataset.current_split_id == split_before
+    assert await db.scalar(select(func.count()).select_from(RegisteredDataset)) == count_datasets
+    assert await resource_db.scalar(select(func.count()).select_from(Skill)) == count_skills
+    assert await resource_db.scalar(select(func.count()).select_from(MCPServerConfig)) == count_servers
+    assert await db.scalar(select(RegisteredDataset.id).where(RegisteredDataset.id == local_dataset.id,
+        import_visibility.active_identity(RegisteredDataset.id))) == local_dataset.id
+    reused_job.status = 'cancelled'
+    await imports.compensate(reused_job, choices)
+    await imports.remove_staged_product(db, reused_job)
+    assert await db.get(RegisteredDataset, local_dataset.id) is not None
+    assert await resource_db.get(Skill, local_skill.id) is not None
+    assert await resource_db.get(MCPServerConfig, local_server.id) is not None
+    assert Path(local_dataset.raw_path).read_bytes() == source and concept.read_bytes() == knowledge_bytes
     # Later draft setup changes do not revoke an immutable local publication.
     broken = copy.deepcopy(protocol.graph)
     broken_dataset = next(node for node in broken['nodes'] if node['type'] == 'dataset')

@@ -179,6 +179,7 @@ export const packageImportsApi = {
   upload: (id: string, file: File, signal?: AbortSignal) => request<PackageImport>(`${importBase}/${id}/upload`, { method: 'PUT', body: file, signal }),
   get: (id: string) => request<PackageImport>(`${importBase}/${id}`),
   command: (id: string, command: 'cancel' | 'retry') => request<PackageImport>(`${importBase}/${id}/${command}`, { method: 'POST' }),
+  resolveResources: (id: string, choices: import('@/types/packageImports').ImportResourceChoice[]) => request<PackageImport>(`${importBase}/${id}/resolutions`, { method: 'POST', body: { choices } }),
   files: (id: string, offset = 0) => request<{ items: PackageFile[]; next_offset: number | null }>(`${importBase}/${id}/files?offset=${offset}`),
   source: (id: string, path?: string) => requestBlob(`${importBase}/${id}/source${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   readiness: (id: string) => request<import('@/types/packageImports').ImportReadiness>(`${importBase}/${id}/readiness`),

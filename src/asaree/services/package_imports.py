@@ -24,7 +24,7 @@ from asaree.models.experiment import ResearchExperiment
 from asaree.models.package_import import ImportedIdentity, PackageImport
 from asaree.models.persona import Persona
 from asaree.models.protocol import Protocol
-from asaree.services import managed_storage, package_source
+from asaree.services import managed_storage, package_conflicts, package_source
 from asaree.services.datasets import discard_registration_files
 from asaree.services.package_reconstruction import Reconstruction, RegistrationBatchError, identity, registration_error
 from asaree.services.package_validation import Limits, PackageError, digest, inspect
@@ -63,7 +63,7 @@ async def joined(operation: Any, *args: Any, stopping: threading.Event, identifi
         raise
 
 
-async def compensate(job: PackageImport) -> None:
+async def compensate(job: PackageImport, choices: dict[str, dict[str, Any]] | None = None) -> None:
     """Delete only this command's deterministic Motoro records, never library matches."""
     # No resources can be staged until inspection has persisted both preflight
     # and archive hash. Failed/partial extraction is untrusted cleanup input.
@@ -73,6 +73,8 @@ async def compensate(job: PackageImport) -> None:
         return
     async with system_session(reason='compensate incomplete owned package import') as db:
         for dep in package_source.records(job.id, 'dependencies.jsonl', limits()):
+            if package_conflicts.reuses(choices, dep.get('kind', ''), dep['id']):
+                continue
             if dep.get('kind') == 'skill':
                 await db.execute(delete(Skill).where(Skill.id == identity(job, 'skill', dep['id']),
                                                     Skill.owner_id == job.owner_id, Skill.is_system.is_(False)))
@@ -97,6 +99,8 @@ async def compensate(job: PackageImport) -> None:
     if 'inputs/bindings.json' in package_source.members(job.id, 'inputs/'):
         bindings = package_source.document(job.id, 'inputs/bindings.json', limits())
         for pin in bindings.get('inputs', []):
+            if package_conflicts.reuses(choices, 'dataset', pin['dataset_id']):
+                continue
             await asyncio.to_thread(discard_registration_files, identity(job, 'dataset', pin['dataset_id']))
 
 
@@ -108,24 +112,34 @@ async def checkpoint(identifier: uuid.UUID, phase: str, **progress: Any) -> None
         job.progress = {'phase': phase, **progress}
 
 
-async def activate_resources(job: PackageImport) -> None:
+async def activate_resources(job: PackageImport, choices: dict[str, dict[str, Any]] | None = None) -> None:
     """Retryable visibility flip; no server registration or connection calls."""
+    choices = choices or {}
     async with system_session(reason='activate staged package resources without execution') as db:
+        errors = []
         for dep in package_source.records(job.id, 'dependencies.jsonl', limits()):
+            if package_conflicts.reuses(choices, dep.get('kind', ''), dep['id']):
+                continue
             if dep.get('kind') == 'skill':
                 local = identity(job, 'skill', dep['id'])
                 name = await db.scalar(select(Skill.name).where(Skill.id == local, Skill.owner_id == job.owner_id))
+                if name is None:
+                    errors.append(f'The staged skill {dep["id"]} is unavailable; retry the import.')
+                    continue
                 try:
-                    await db.execute(update(Skill).where(Skill.id == local,
-                        Skill.owner_id == job.owner_id).values(deleted_at=None))
+                    async with db.begin_nested():
+                        await db.execute(update(Skill).where(Skill.id == local,
+                            Skill.owner_id == job.owner_id).values(deleted_at=None))
                 except IntegrityError as exc:
-                    raise registration_error('skill', name or dep['id'], exc) from exc
+                    errors.append(str(registration_error('skill', name or dep['id'], exc)))
             elif dep.get('kind') == 'mcp':
                 await db.execute(update(MCPServerConfig).where(
                     MCPServerConfig.id == identity(job, 'mcp', dep['id']),
                     MCPServerConfig.owner_id == job.owner_id,
                     MCPServerConfig.is_system.is_(False),
                 ).values(error_message=None))
+        if errors:
+            raise RegistrationBatchError(errors)
 
 
 async def remove_staged_product(db: Any, job: PackageImport) -> None:
@@ -136,14 +150,29 @@ async def remove_staged_product(db: Any, job: PackageImport) -> None:
     await db.execute(delete(ResearchExperiment).where(ResearchExperiment.id == job.experiment_id,
                                                      ResearchExperiment.owner_id == job.owner_id))
     identifiers = select(ImportedIdentity.local_id).where(ImportedIdentity.import_id == job.id,
-                                                         ImportedIdentity.kind == 'dataset')
+        ImportedIdentity.kind == 'dataset', ImportedIdentity.provenance['reused'].as_boolean().is_not(True))
     await db.execute(delete(RegisteredDataset).where(RegisteredDataset.id.in_(identifiers),
                                                     RegisteredDataset.owner_id == job.owner_id))
     await db.execute(delete(Persona).where(Persona.owner_id == job.owner_id, Persona.id.in_(
         select(ImportedIdentity.local_id).where(ImportedIdentity.import_id == job.id,
-                                               ImportedIdentity.kind == 'persona'))))
-    await db.execute(delete(ImportedIdentity).where(ImportedIdentity.import_id == job.id))
+            ImportedIdentity.kind == 'persona', ImportedIdentity.provenance['reused'].as_boolean().is_not(True)))))
+    await db.execute(delete(ImportedIdentity).where(ImportedIdentity.import_id == job.id,
+                                                  ImportedIdentity.kind != 'resource_choice'))
     job.experiment_id = None
+
+
+async def review_resources(db: Any, job: PackageImport, payload: Path
+                           ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    choices = await package_conflicts.load_choices(db, job)
+    async with system_session(reason='review owned resource conflicts without registration') as resources:
+        conflicts = await package_conflicts.review(db, resources, job, payload, limits(), choices)
+    return choices, conflicts
+
+
+def require_review(job: PackageImport, conflicts: list[dict[str, Any]]) -> None:
+    job.status = 'review_required'
+    job.preflight = {**job.preflight, 'conflicts': conflicts}
+    job.progress = {'phase': 'review_resources'}
 
 
 async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
@@ -159,6 +188,13 @@ async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
             job = await db.get(PackageImport, identifier)
             if job is None or job.status not in {'validating', 'queued', 'activating'}:
                 return
+            if job.status == 'validating' and job.experiment_id is not None:
+                # Explicit retries of failed activations reconstruct the batch
+                # from a clean stage, retaining the user's durable decisions.
+                await compensate(job, await package_conflicts.load_choices(db, job))
+                await remove_staged_product(db, job)
+                job.progress = {'phase': 'cleanup_complete'}
+                return
             root = directory(identifier)
             root.mkdir(parents=True, exist_ok=True, mode=0o700)
             archive, payload = archive_path(identifier), root / 'payload'
@@ -168,12 +204,14 @@ async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
                 await checkpoint(identifier, 'validating')
                 preflight = await joined(inspect, archive, payload, limits(), stopping,
                                          stopping=stopping, identifier=identifier)
+                _, conflicts = await review_resources(db, job, payload)
+                preflight['conflicts'] = conflicts
                 sha256 = await asyncio.to_thread(digest, archive)
                 async with get_session() as status_db:
                     await status_db.execute(update(PackageImport).where(
                         PackageImport.id == identifier, PackageImport.status == 'validating',
-                    ).values(status='queued', preflight=preflight, sha256=sha256,
-                             progress={'phase': 'validated'}, error=None))
+                    ).values(status='review_required' if conflicts else 'queued', preflight=preflight, sha256=sha256,
+                             progress={'phase': 'review_resources' if conflicts else 'validated'}, error=None))
                 return
             await checkpoint(identifier, 'reconstructing')
             if await asyncio.to_thread(digest, archive) != job.sha256:
@@ -181,7 +219,16 @@ async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
             # A committed product staging transaction only needs the final
             # resource visibility flip after an interrupted activation.
             if job.experiment_id is not None:
-                await activate_resources(job)
+                choices = await package_conflicts.load_choices(db, job)
+                if any(choice.get('action') == 'reuse' for choice in choices.values()):
+                    for path in (payload, root / 'payload-verified'):
+                        await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
+                    await joined(inspect, archive, payload, limits(), stopping,
+                                 stopping=stopping, identifier=identifier)
+                    _, conflicts = await review_resources(db, job, payload)
+                    if conflicts:
+                        raise RegistrationBatchError([item['message'] for item in conflicts])
+                await activate_resources(job, choices)
                 current = await db.scalar(select(PackageImport).where(PackageImport.id == identifier)
                     .with_for_update().execution_options(populate_existing=True))
                 assert current is not None
@@ -196,6 +243,15 @@ async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
             for path in (payload, root / 'payload-verified'):
                 await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
             await joined(inspect, archive, payload, limits(), stopping, stopping=stopping, identifier=identifier)
+            choices, conflicts = await review_resources(db, job, payload)
+            if conflicts:
+                state = await db.scalar(select(PackageImport.status).where(PackageImport.id == identifier)
+                                        .with_for_update(key_share=True))
+                if state != 'queued':
+                    return
+                require_review(job, conflicts)
+                job.error = None
+                return
             async def progress(phase: str, **counts: Any) -> None:
                 await checkpoint(identifier, phase, **counts)
 
@@ -204,7 +260,7 @@ async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
 
             async with system_session(reason='reconstruct user-owned portable package without execution') as motoro:
                 reconstruction = Reconstruction(db, job, payload, limits(), progress=progress,
-                                                io=io, stopping=stopping)
+                                                io=io, stopping=stopping, choices=choices)
                 experiment_id = await reconstruction.activate(motoro)
                 await checkpoint(identifier, 'activating', experiment_id=str(experiment_id))
                 # Motoro commits first. On a crash before ASAREE commit, retry
@@ -223,7 +279,7 @@ async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
             # Native records remain hidden while the cross-database activation
             # finishes. The relay can recover this boundary after worker death.
             await db.scalar(select(func.pg_advisory_xact_lock(lock)))
-            await activate_resources(current)
+            await activate_resources(current, choices)
             current = await db.scalar(select(PackageImport).where(PackageImport.id == identifier)
                 .with_for_update().execution_options(populate_existing=True))
             if current.status == 'cancelled':
@@ -234,16 +290,23 @@ async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
     except (Exception, asyncio.CancelledError) as exc:
         logger.exception('package_import_failed', extra={'import_id': job_id})
         async with get_session() as db:
-            job = await db.get(PackageImport, identifier)
+            job = await db.scalar(select(PackageImport).where(PackageImport.id == identifier)
+                                  .with_for_update(key_share=True))
             if job is not None and job.status != 'completed':
                 # Compensation is retryable independently if Motoro is down.
                 try:
-                    if job.experiment_id is None or job.status in {'cancelled', 'expired'}:
-                        await compensate(job)
+                    if (job.experiment_id is None or job.status in {'cancelled', 'expired'}
+                        or isinstance(exc, RegistrationBatchError)):
+                        await compensate(job, await package_conflicts.load_choices(db, job))
                         await remove_staged_product(db, job)
+                        if (isinstance(exc, RegistrationBatchError) and job.status not in {'cancelled', 'expired'}
+                            and (directory(identifier) / 'payload').is_dir()):
+                            _, conflicts = await review_resources(db, job, directory(identifier) / 'payload')
+                            if conflicts:
+                                require_review(job, conflicts)
                 except Exception:
                     job.progress = {'phase': 'compensation_required'}
-                if job.status not in {'cancelled', 'expired'}:
+                if job.status not in {'cancelled', 'expired', 'review_required'}:
                     job.status = 'failed'
                 if isinstance(exc, RegistrationBatchError):
                     job.error = str(exc)
@@ -278,7 +341,7 @@ async def relay_imports(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> None:
                     continue
                 if job.status != 'cancelled' and job.expires_at >= datetime.now(UTC):
                     continue
-                await compensate(job)
+                await compensate(job, await package_conflicts.load_choices(db, job))
                 await remove_staged_product(db, job)
                 await asyncio.to_thread(shutil.rmtree, directory(job.id), ignore_errors=True)
                 await asyncio.to_thread(archive_path(job.id).unlink, missing_ok=True)

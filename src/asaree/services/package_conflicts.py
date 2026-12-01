@@ -257,6 +257,7 @@ async def inspect_candidate(resource: Resource, row: Any, root: Path, limits: Li
     reason = None
     signature = None
     matches = None
+    metadata_differences = []
     try:
         signature = await asyncio.to_thread(existing_signature, resource, row)
         if resource.kind == 'dataset':
@@ -272,11 +273,17 @@ async def inspect_candidate(resource: Resource, row: Any, root: Path, limits: Li
     if reason is None and resource.kind not in {'mcp', 'dataset'}:
         try:
             incoming = await asyncio.to_thread(incoming_signature, resource, root, limits)
-            matches = fingerprint(incoming) == fingerprint(signature)
+            if resource.kind == 'persona' and signature is not None:
+                matches = incoming['prompt'] == signature['prompt']
+                metadata_differences = [label for field, label in (
+                    ('description', 'Description'), ('filename', 'Source filename'))
+                    if (incoming.get(field) or '') != (signature.get(field) or '')]
+            else:
+                matches = fingerprint(incoming) == fingerprint(signature)
         except (ValueError, OSError):
             pass  # The user can choose a valid existing resource even if the incoming asset is invalid.
     return {'id': str(row.id), 'name': resource.name if resource.kind == 'knowledge' else row.name,
-            'contents_match': matches, 'reuse_reason': reason,
+            'contents_match': matches, 'metadata_differences': metadata_differences, 'reuse_reason': reason,
             'fingerprint': fingerprint({'id': row.id, 'name': row.name, 'contents': signature})}
 
 

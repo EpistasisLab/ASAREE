@@ -513,7 +513,12 @@ class Reconstruction:
         base_configs: dict[str, dict[str, Any]] = {}
         for node in graph.get('nodes', []):
             kind, data = node['type'], node.setdefault('data', {})
-            data['config'] = self.config(kind, data.get('config') or {})
+            original = data.get('config') or {}
+            data['config'] = self.config(kind, original)
+            # Match manual library selection while retaining a custom canvas title.
+            if (kind == 'persona' and ('persona', snapshot_identity(original)) in self.maps
+                and (not data.get('label') or data['label'] == original.get('persona_label'))):
+                data['label'] = data['config'].get('persona_label')
             for path, category in (('dataset_selection', 'dataset'), ('skill_selection', 'skill'),
                                    ('knowledge_selection', 'knowledge')):
                 if isinstance(data.get(path), list):

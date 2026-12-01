@@ -39,3 +39,16 @@ it('retains choices and reports revalidation errors', () => {
   fireEvent.change(screen.getByRole('textbox', { name: 'New name for source-skill' }), { target: { value: 'renamed' } })
   expect(screen.getByRole('textbox')).toHaveValue('renamed')
 })
+
+it('distinguishes matching persona prompts from metadata differences', () => {
+  const persona: ImportResourceConflict = {
+    key: 'persona:analyst', kind: 'persona', source_id: 'analyst', name: 'Analyst', proposed_name: 'Analyst',
+    message: 'A resource with this name already exists.',
+    candidates: [{ id: 'saved', name: 'Analyst', fingerprint: 'reviewed', contents_match: true,
+      metadata_differences: ['Description', 'Source filename'], reuse_reason: null }],
+  }
+  render(<ImportResourceConflicts conflicts={[persona]} busy={false} error={null} onContinue={vi.fn()} />)
+  expect(screen.getByText('Prompt text matches the incoming persona.')).toBeInTheDocument()
+  expect(screen.getByText(/Metadata differs: Description, Source filename/)).toBeInTheDocument()
+  expect(screen.queryByText(/Contents differ/)).not.toBeInTheDocument()
+})

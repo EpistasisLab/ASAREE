@@ -182,6 +182,59 @@ async def test_reused_persona_uses_its_actual_prompt_and_revision(registration, 
     assert not any(isinstance(row, Persona) for row in product.added)
 
 
+@pytest.mark.parametrize('label', ['Analyst', None, 'Custom canvas title'])
+async def test_renamed_persona_updates_canvas_reference_and_default_title(registration, label):
+    from asaree.models.persona import Persona
+    from asaree.services.personas import snapshot_identity
+
+    importer, product, _, _ = registration
+    config = {'persona_text': '# Analyst Persona\nBe precise.\n', 'persona_label': 'Analyst'}
+    source = snapshot_identity(config)
+    write_json(importer.root / f'resources/personas/{source}.json',
+               {'id': source, 'name': 'Analyst', 'config': config})
+    write_json(importer.root / 'publication/canvas.json', {'nodes': [
+        {'id': 'analyst', 'type': 'persona', 'data': {'label': label, 'config': config,
+            'factor_bindings': {'config': 'Persona'}}}], 'edges': []})
+    write_json(importer.root / 'publication/settings.json', {'design_spec': {'factors': [
+        {'name': 'Persona', 'levels': [config]}]}})
+    importer.choices[f'persona:{source}'] = {'action': 'rename', 'name': 'Analyst Import'}
+    await importer.personas()
+    persona = next(row for row in product.added if isinstance(row, Persona))
+    graph, settings = importer.definition()
+    node = graph['nodes'][0]['data']
+    assert persona.name == node['config']['persona_label'] == 'Analyst Import'
+    assert node['config']['persona_ids'] == [str(persona.id)]
+    assert node['config']['persona_text'] == config['persona_text']
+    assert node['label'] == ('Analyst Import' if label in ('Analyst', None) else label)
+    assert settings['design_spec']['factors'][0]['levels'][0]['persona_label'] == 'Analyst Import'
+
+
+@pytest.mark.parametrize('field,value,label', [
+    ('persona_description', 'Different description', 'Description'),
+    ('persona_file', 'analyst.md', 'Source filename'),
+])
+async def test_persona_review_distinguishes_prompt_from_metadata(registration, field, value, label):
+    from asaree.models.persona import Persona
+    from asaree.services.personas import snapshot_identity
+
+    importer, _, _, _ = registration
+    config = {'persona_text': '# Analyst Persona\nBe precise.\n', 'persona_label': 'Analyst', field: value}
+    source = snapshot_identity(config)
+    write_json(importer.root / f'resources/personas/{source}.json',
+               {'id': source, 'name': 'Analyst', 'config': config})
+    (importer.root / 'dependencies.jsonl').write_text('')
+    existing = Persona(id=uuid.uuid4(), name='Analyst', prompt=config['persona_text'],
+                       owner_id=importer.job.owner_id)
+    resource = package_conflicts.source_resources(importer.root, Limits())[0]
+    candidate = await package_conflicts.inspect_candidate(resource, existing, importer.root, Limits())
+    assert candidate['contents_match'] is True
+    assert candidate['metadata_differences'] == [label]
+    existing.prompt += 'Additional instruction.\n'
+    changed = await package_conflicts.inspect_candidate(resource, existing, importer.root, Limits())
+    assert changed['contents_match'] is False
+    assert changed['fingerprint'] != candidate['fingerprint']
+
+
 async def test_reused_mcp_keeps_connection_state_and_binds_runtime_to_existing_id(registration, monkeypatch):
     from motoro.models.mcp_server import MCPServerConfig
 

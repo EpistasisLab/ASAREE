@@ -30,6 +30,7 @@ export interface ImportResourceCandidate {
   id: string
   name: string
   contents_match: boolean | null
+  metadata_differences?: string[]
   reuse_reason: string | null
   fingerprint: string
 }

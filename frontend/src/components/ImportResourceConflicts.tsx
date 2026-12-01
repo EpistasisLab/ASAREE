@@ -22,6 +22,10 @@ export function ImportResourceConflicts({ conflicts, busy, error, onContinue }: 
       {conflicts.map(conflict => {
         const choice = choices[conflict.key]
         const base = { kind: conflict.kind, source_id: conflict.source_id }
+        const matching = conflict.kind === 'persona' ? 'Prompt text matches the incoming persona.' : 'Contents match the incoming resource.'
+        const differing = conflict.kind === 'persona'
+          ? 'Prompt text differs (including whitespace). Using this persona changes the imported experiment.'
+          : 'Contents differ. Using this resource changes the imported experiment.'
         return <fieldset key={conflict.key} disabled={busy} className="space-y-3 rounded-md border border-border p-3">
           <legend className="px-1 text-sm font-medium">{labels[conflict.kind]}: {conflict.name}</legend>
           <p className="text-xs text-muted-foreground">{conflict.message}</p>
@@ -35,9 +39,11 @@ export function ImportResourceConflicts({ conflicts, busy, error, onContinue }: 
               <span>Use existing “{candidate.name}”{conflict.candidates.length > 1 && <span className="ml-1 font-mono text-xs">({candidate.id.slice(0, 8)})</span>}</span>
             </label>
             <p className="ml-5 text-xs text-muted-foreground">{candidate.reuse_reason ?? (candidate.contents_match === true
-              ? 'Contents match the incoming resource.' : candidate.contents_match === false
-                ? 'Contents differ. Using this resource changes the imported experiment.'
+              ? matching : candidate.contents_match === false ? differing
                 : 'Contents could not be fully compared. Verify the resource before publication.')}</p>
+            {!!candidate.metadata_differences?.length && <p className="ml-5 text-xs text-muted-foreground">
+              Metadata differs: {candidate.metadata_differences.join(', ')}. Using existing keeps its metadata.
+            </p>}
           </div>)}
           <div className="space-y-2">
             <label className="flex items-center gap-2 text-sm">

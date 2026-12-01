@@ -31,6 +31,28 @@ def fingerprint(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def resource_fingerprint(row: Any, signature: Any) -> str:
+    return fingerprint({'id': row.id, 'name': row.name, 'contents': signature})
+
+
+def persona_signature(config: dict[str, Any]) -> dict[str, Any]:
+    return {'prompt': config.get('persona_text') or '', 'description': config.get('persona_description'),
+            'filename': config.get('persona_file')}
+
+
+def persona_prompt_difference(incoming: str, existing: str) -> str | None:
+    """Describe invisible differences without changing exact prompt equality."""
+    if incoming == existing:
+        return None
+    if incoming.replace('\r\n', '\n').replace('\r', '\n') == existing.replace('\r\n', '\n').replace('\r', '\n'):
+        return 'Prompt text differs only in line endings (for example, Windows versus Unix newlines).'
+    if incoming.strip() == existing.strip():
+        return 'Prompt text differs only in leading or trailing whitespace, such as a final newline.'
+    if ' '.join(incoming.split()) == ' '.join(existing.split()):
+        return 'Prompt text differs only in spacing or line breaks.'
+    return 'Prompt text contains different characters or words.'
+
+
 def reuses(choices: dict[str, dict[str, Any]] | None, kind: str, source: str) -> bool:
     kinds = ('mcp', 'knowledge') if kind == 'mcp' else (kind,)
     return any((choices or {}).get(f'{candidate}:{source}', {}).get('action') == 'reuse' for candidate in kinds)
@@ -230,8 +252,7 @@ def incoming_signature(resource: Resource, root: Path, limits: Limits) -> Any:
         return skill_signature(bundle.skill.description, bundle.skill.body, bundle.skill.frontmatter, bundle.files)
     if resource.kind == 'persona':
         config = document(payload_path(root, resource.data['path']), limits)['config']
-        return {'prompt': config.get('persona_text') or '', 'description': config.get('persona_description'),
-                'filename': config.get('persona_file')}
+        return persona_signature(config)
     if resource.kind == 'knowledge':
         return knowledge_signature(knowledge_files(payload_path(root, resource.data['included']['directory'])),
                                    resource.data.get('knowledge_kind'))
@@ -258,6 +279,7 @@ async def inspect_candidate(resource: Resource, row: Any, root: Path, limits: Li
     signature = None
     matches = None
     metadata_differences = []
+    prompt_difference = None
     try:
         signature = await asyncio.to_thread(existing_signature, resource, row)
         if resource.kind == 'dataset':
@@ -275,6 +297,7 @@ async def inspect_candidate(resource: Resource, row: Any, root: Path, limits: Li
             incoming = await asyncio.to_thread(incoming_signature, resource, root, limits)
             if resource.kind == 'persona' and signature is not None:
                 matches = incoming['prompt'] == signature['prompt']
+                prompt_difference = persona_prompt_difference(incoming['prompt'], signature['prompt'])
                 metadata_differences = [label for field, label in (
                     ('description', 'Description'), ('filename', 'Source filename'))
                     if (incoming.get(field) or '') != (signature.get(field) or '')]
@@ -284,7 +307,8 @@ async def inspect_candidate(resource: Resource, row: Any, root: Path, limits: Li
             pass  # The user can choose a valid existing resource even if the incoming asset is invalid.
     return {'id': str(row.id), 'name': resource.name if resource.kind == 'knowledge' else row.name,
             'contents_match': matches, 'metadata_differences': metadata_differences, 'reuse_reason': reason,
-            'fingerprint': fingerprint({'id': row.id, 'name': row.name, 'contents': signature})}
+            'prompt_difference': prompt_difference,
+            'fingerprint': resource_fingerprint(row, signature)}
 
 
 async def resolve_reuse(db: AsyncSession, motoro: AsyncSession, job: PackageImport,

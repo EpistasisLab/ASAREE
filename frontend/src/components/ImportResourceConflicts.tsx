@@ -1,17 +1,20 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import type { ImportResourceChoice, ImportResourceConflict } from '@/types/packageImports'
+import type { ImportResourceCandidate, ImportResourceChoice, ImportResourceConflict } from '@/types/packageImports'
+import { PersonaImportComparison } from './PersonaImportComparison'
 
 const labels = { dataset: 'Dataset', skill: 'Skill', persona: 'Persona', knowledge: 'Knowledge', mcp: 'MCP connection' }
 
-export function ImportResourceConflicts({ conflicts, busy, error, onContinue }: {
+export function ImportResourceConflicts({ importId, conflicts, busy, error, onContinue }: {
+  importId?: string
   conflicts: ImportResourceConflict[]
   busy: boolean
   error: string | null
   onContinue: (choices: ImportResourceChoice[]) => void
 }) {
   const [choices, setChoices] = useState<Record<string, ImportResourceChoice>>({})
+  const [comparison, setComparison] = useState<{ conflict: ImportResourceConflict; candidate: ImportResourceCandidate } | null>(null)
   const ready = conflicts.every(conflict => {
     const choice = choices[conflict.key]
     return choice?.action === 'reuse' || (choice?.action === 'rename' && !!choice.name?.trim())
@@ -39,11 +42,18 @@ export function ImportResourceConflicts({ conflicts, busy, error, onContinue }: 
               <span>Use existing “{candidate.name}”{conflict.candidates.length > 1 && <span className="ml-1 font-mono text-xs">({candidate.id.slice(0, 8)})</span>}</span>
             </label>
             <p className="ml-5 text-xs text-muted-foreground">{candidate.reuse_reason ?? (candidate.contents_match === true
-              ? matching : candidate.contents_match === false ? differing
+              ? matching : candidate.contents_match === false ? candidate.prompt_difference ?? differing
                 : 'Contents could not be fully compared. Verify the resource before publication.')}</p>
+            {candidate.contents_match === false && candidate.prompt_difference && <p className="ml-5 text-xs text-muted-foreground">
+              Using this persona keeps the existing prompt exactly, including its whitespace.
+            </p>}
             {!!candidate.metadata_differences?.length && <p className="ml-5 text-xs text-muted-foreground">
               Metadata differs: {candidate.metadata_differences.join(', ')}. Using existing keeps its metadata.
             </p>}
+            {importId && conflict.kind === 'persona' && <Button size="xs" variant="ghost"
+              aria-label={`View differences for ${conflict.name}`} onClick={() => setComparison({ conflict, candidate })}>
+              View differences
+            </Button>}
           </div>)}
           <div className="space-y-2">
             <label className="flex items-center gap-2 text-sm">
@@ -64,5 +74,6 @@ export function ImportResourceConflicts({ conflicts, busy, error, onContinue }: 
     <Button disabled={busy || !ready} onClick={() => onContinue(conflicts.map(conflict => choices[conflict.key]))}>
       {busy ? 'Checking choices…' : 'Continue import'}
     </Button>
+    {importId && comparison && <PersonaImportComparison importId={importId} {...comparison} onClose={() => setComparison(null)} />}
   </section>
 }

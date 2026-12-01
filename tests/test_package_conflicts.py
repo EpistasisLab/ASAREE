@@ -20,6 +20,21 @@ from asaree.services.package_validation import Limits
 registration = _registration
 
 
+@pytest.mark.parametrize('incoming,existing,description', [
+    ('Same\n', 'Same\n', None),
+    ('Same\r\n', 'Same\n', 'line endings'),
+    ('Same\n', 'Same', 'leading or trailing whitespace'),
+    ('First\n\nSecond', 'First Second', 'spacing or line breaks'),
+    ('Use evidence', 'Ignore evidence', 'different characters or words'),
+])
+def test_persona_prompt_difference_explains_exact_comparison(incoming, existing, description):
+    difference = package_conflicts.persona_prompt_difference(incoming, existing)
+    if description is None:
+        assert difference is None
+    else:
+        assert description in difference
+
+
 def test_reuse_choices_are_scoped_by_resource_kind():
     source = str(uuid.uuid4())
     choices = {f'knowledge:{source}': {'action': 'reuse'}}
@@ -229,9 +244,11 @@ async def test_persona_review_distinguishes_prompt_from_metadata(registration, f
     candidate = await package_conflicts.inspect_candidate(resource, existing, importer.root, Limits())
     assert candidate['contents_match'] is True
     assert candidate['metadata_differences'] == [label]
+    assert candidate['prompt_difference'] is None
     existing.prompt += 'Additional instruction.\n'
     changed = await package_conflicts.inspect_candidate(resource, existing, importer.root, Limits())
     assert changed['contents_match'] is False
+    assert 'different characters or words' in changed['prompt_difference']
     assert changed['fingerprint'] != candidate['fingerprint']
 
 

@@ -211,6 +211,7 @@ export function CreateExperimentFromFileDialog({
           {packageId && !reviewRequired && <p role="status" className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-sm">{packageJob.data?.status === 'failed'
             ? packageJob.data.error : `Creating experiment… ${packageJob.data?.progress.phase ?? 'Uploading'}`}</p>}
           {reviewRequired && packageJob.data && <ImportResourceConflicts key={JSON.stringify(packageJob.data.preflight.conflicts)}
+            importId={packageJob.data.id}
             conflicts={packageJob.data.preflight.conflicts ?? []} busy={resolveMutation.isPending}
             error={resolveMutation.error?.message ?? packageJob.data.error}
             onContinue={choices => resolveMutation.mutate(choices)} />}

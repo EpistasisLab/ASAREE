@@ -31,6 +31,7 @@ export interface ImportResourceCandidate {
   name: string
   contents_match: boolean | null
   metadata_differences?: string[]
+  prompt_difference?: string | null
   reuse_reason: string | null
   fingerprint: string
 }
@@ -52,6 +53,19 @@ export interface ImportResourceChoice {
   destination_id?: string
   fingerprint?: string
   name?: string
+}
+
+export interface PersonaImportComparison {
+  existing: { name: string; description: string | null; filename: string | null }
+  incoming: { name: string; description: string | null; filename: string | null }
+  prompts_match: boolean
+  rows: {
+    existing: { number: number; text: string; no_final_newline: boolean } | null
+    incoming: { number: number; text: string; no_final_newline: boolean } | null
+    change: 'equal' | 'changed' | 'added' | 'removed'
+  }[]
+  truncated: boolean
+  limits: { characters: number; lines: number }
 }
 
 export interface PackageFile {

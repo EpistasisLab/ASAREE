@@ -52,3 +52,17 @@ it('distinguishes matching persona prompts from metadata differences', () => {
   expect(screen.getByText(/Metadata differs: Description, Source filename/)).toBeInTheDocument()
   expect(screen.queryByText(/Contents differ/)).not.toBeInTheDocument()
 })
+
+it('explains whitespace-only prompt differences without claiming the words differ', () => {
+  const persona: ImportResourceConflict = {
+    key: 'persona:analyst', kind: 'persona', source_id: 'analyst', name: 'Analyst', proposed_name: 'Analyst',
+    message: 'A resource with this name already exists.',
+    candidates: [{ id: 'saved', name: 'Analyst', fingerprint: 'reviewed', contents_match: false,
+      prompt_difference: 'Prompt text differs only in leading or trailing whitespace, such as a final newline.',
+      reuse_reason: null }],
+  }
+  render(<ImportResourceConflicts conflicts={[persona]} busy={false} error={null} onContinue={vi.fn()} />)
+  expect(screen.getByText(/differs only in leading or trailing whitespace/)).toBeInTheDocument()
+  expect(screen.getByText(/keeps the existing prompt exactly/)).toBeInTheDocument()
+  expect(screen.queryByText(/Prompt text differs \(including whitespace\)/)).not.toBeInTheDocument()
+})

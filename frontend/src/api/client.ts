@@ -180,6 +180,8 @@ export const packageImportsApi = {
   get: (id: string) => request<PackageImport>(`${importBase}/${id}`),
   command: (id: string, command: 'cancel' | 'retry') => request<PackageImport>(`${importBase}/${id}/${command}`, { method: 'POST' }),
   resolveResources: (id: string, choices: import('@/types/packageImports').ImportResourceChoice[]) => request<PackageImport>(`${importBase}/${id}/resolutions`, { method: 'POST', body: { choices } }),
+  comparePersona: (id: string, sourceId: string, candidateId: string, fingerprint: string, signal?: AbortSignal) =>
+    request<import('@/types/packageImports').PersonaImportComparison>(`${importBase}/${id}/persona-comparison?${new URLSearchParams({ source_id: sourceId, candidate_id: candidateId, fingerprint })}`, { signal }),
   files: (id: string, offset = 0) => request<{ items: PackageFile[]; next_offset: number | null }>(`${importBase}/${id}/files?offset=${offset}`),
   source: (id: string, path?: string) => requestBlob(`${importBase}/${id}/source${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   readiness: (id: string) => request<import('@/types/packageImports').ImportReadiness>(`${importBase}/${id}/readiness`),

@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 import jwt
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -21,8 +21,8 @@ from sqlalchemy.dialects.postgresql import insert
 from asaree.config import get_settings
 from asaree.deps import CurrentUser, DbSession
 from asaree.models.package_import import ImportedIdentity, PackageImport
+from asaree.services import package_conflicts, package_persona_comparison, package_source, personas
 from asaree.services import package_imports as imports
-from asaree.services import package_source
 from asaree.services.package_validation import member_path
 
 router = APIRouter(prefix='/experiment-package-imports', tags=['experiment-packages'])
@@ -97,6 +97,41 @@ async def list_imports(
 @router.get('/{identifier}')
 async def get(identifier: uuid.UUID, db: DbSession, user: CurrentUser) -> dict[str, Any]:
     return payload(await owned(db, identifier, user.id))
+
+
+@router.get('/{identifier}/persona-comparison')
+async def compare_persona(identifier: uuid.UUID, source_id: str, candidate_id: uuid.UUID, fingerprint: str,
+                          db: DbSession, user: CurrentUser) -> JSONResponse:
+    job = await owned(db, identifier, user.id)
+    if job.status != 'review_required' or job.expires_at <= datetime.now(UTC):
+        raise HTTPException(409, 'This import is no longer awaiting resource review.')
+    conflict = next((item for item in job.preflight.get('conflicts', [])
+                     if item['kind'] == 'persona' and item['source_id'] == source_id), None)
+    candidate = next((item for item in (conflict or {}).get('candidates', [])
+                      if item['id'] == str(candidate_id)), None)
+    if candidate is None:
+        raise HTTPException(404, 'Persona comparison not found in this import review.')
+    assert conflict is not None
+    if candidate['fingerprint'] != fingerprint:
+        raise HTTPException(409, 'This persona review changed. Review the import again before choosing.')
+    row = await personas.get_persona(db, candidate_id, owner_id=user.id)
+    if row is None:
+        raise HTTPException(404, 'The existing persona is no longer available.')
+    resource = package_conflicts.Resource('persona', source_id, conflict['name'], {})
+    existing = package_conflicts.existing_signature(resource, row)
+    if package_conflicts.resource_fingerprint(row, existing) != fingerprint:
+        raise HTTPException(409, 'This persona changed since review. Review the import again before choosing.')
+    try:
+        source = await asyncio.to_thread(package_source.document, job.id,
+            f'resources/personas/{source_id}.json', imports.limits())
+        incoming = package_conflicts.persona_signature(source['config'])
+        if not isinstance(incoming['prompt'], str):
+            raise ValueError('Invalid persona prompt')
+    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
+        raise HTTPException(409, 'The incoming persona source is unavailable. Start a new import to compare.') from exc
+    result = await asyncio.to_thread(package_persona_comparison.comparison,
+        {'name': row.name, **existing}, {'name': conflict['name'], **incoming})
+    return JSONResponse(result, headers={'Cache-Control': 'private, no-store'})
 
 
 @router.put('/{identifier}/upload', status_code=202)

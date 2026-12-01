@@ -120,8 +120,10 @@ docker compose up -d --build
 ```
 
 Use the intended service account's IDs for a production installation. Do not
-change ownership of the PostgreSQL volume. If a development frontend has an
-existing root-owned anonymous `node_modules` volume, recreate only that volume:
+change ownership of the PostgreSQL volume. The development frontend loads Vite
+configuration without writing into `node_modules` and keeps its runtime cache
+in `/tmp/asaree-vite`, so retained root-owned dependencies can remain read-only.
+When dependencies themselves change, recreate the frontend's anonymous volume:
 `docker compose up -d --build --force-recreate --renew-anon-volumes asaree-frontend`.
 Containers never recursively change mounted storage ownership at startup.
 Private import scratch directories and backup files retain their restrictive

@@ -20,4 +20,7 @@ RUN npm ci
 
 EXPOSE 5173
 
-CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
+# Keep runtime writes out of retained dependency volumes, which can still be
+# owned by a previous image's UID. The runner loader needs no .vite-temp file.
+ENV ASAREE_VITE_CACHE_DIR=/tmp/asaree-vite
+CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--configLoader", "runner"]

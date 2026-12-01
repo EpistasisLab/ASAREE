@@ -136,6 +136,14 @@ docker compose ps       # the two migrate services read "Exited (0)" — that's 
 curl localhost:8000/health
 ```
 
+The API reconnects saved MCP servers before it becomes ready. Its health check
+allows a two-minute startup grace period; it reports healthy as soon as
+`/health` responds successfully. For instances with many or slow connections,
+set `ASAREE_STARTUP_GRACE_PERIOD` (for example, `300s`) in the Compose environment
+and recreate the API container. If Compose previously stopped waiting but API
+logs now show successful `/health` requests, rerun `docker compose up -d` with
+your usual Compose files to start the waiting services.
+
 **3. Register.** Open <http://localhost:5173> and create an account.
 
 **4. Add an LLM API key** for Anthropic, OpenAI, or Azure Foundry, under

@@ -195,7 +195,10 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
-      start_period: 5s
+      # Startup reconnects saved MCP servers before accepting HTTP requests.
+      # A populated instance can take over a minute; early failures must not
+      # make Compose abandon dependent services while startup is progressing.
+      start_period: ${ASAREE_STARTUP_GRACE_PERIOD:-120s}
     restart: unless-stopped
 
   # Same built image as asaree-app, running the arq worker instead of

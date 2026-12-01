@@ -287,8 +287,13 @@ async def test_activation_name_race_returns_to_review_and_accepts_a_new_name(
 
     @asynccontextmanager
     async def product_session():
-        async with product.begin() as db:
-            yield db
+        async with product() as db:
+            try:
+                yield db
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
 
     @asynccontextmanager
     async def resource_session(**kwargs):

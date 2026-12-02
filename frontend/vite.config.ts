@@ -8,6 +8,7 @@ const dirname = path.dirname(fileURLToPath(import.meta.url))
 
 // https://vite.dev/config/
 export default defineConfig({
+  cacheDir: process.env.ASAREE_VITE_CACHE_DIR || 'node_modules/.vite',
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {

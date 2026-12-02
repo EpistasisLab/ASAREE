@@ -43,7 +43,7 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from motoro.services import mcp_service
@@ -56,6 +56,9 @@ from asaree.services.okf_bundles import (
     ensure_command_safe,
 )
 from asaree.services.okf_bundles import slugify as _base_slugify
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 # Distinct from BUNDLE_SERVER_NAME_PREFIX so the two registries stay separable
 # with a string check: ``/okf/bundles`` must not list (or delete, or refresh) a
@@ -240,10 +243,26 @@ async def list_documents(owner_id: uuid.UUID) -> list[Any]:
     """Every document this user uploaded. Owner-scoped with no system
     fallback, same as ``okf_bundles.list_bundles``."""
     servers = await mcp_service.list_servers(owner_id=owner_id)
+    from asaree.services.import_visibility import active_resources
+    servers = await active_resources(servers)
+    servers = [server for server in servers
+               if not (server.error_message or '').startswith('Import staging:')]
     return [s for s in servers if is_document_server(s) and s.owner_id == owner_id]
 
 
-async def register_document(*, owner_id: uuid.UUID, text: str, filename: str | None = None) -> Any:
+def validate_document_upload(text: str) -> dict[str, Any]:
+    """Shared concept registration validation for uploads and packaged documents."""
+    if len(text.encode('utf-8')) > MAX_DOCUMENT_BYTES:
+        raise OkfDocumentError(f"That file is larger than the {MAX_DOCUMENT_BYTES // 1000}kB limit for one concept.")
+    frontmatter, _body = parse_document(text)
+    return frontmatter
+
+
+async def register_document(
+    *, owner_id: uuid.UUID, text: str, filename: str | None = None,
+    db: AsyncSession | None = None, identifier: uuid.UUID | None = None, connect: bool = True,
+    title: str | None = None,
+) -> Any:
     """Store an uploaded concept and spawn an OKF server over it.
 
     Spawns during registration (via ``mcp_service.register_server``) so a
@@ -253,9 +272,11 @@ async def register_document(*, owner_id: uuid.UUID, text: str, filename: str | N
     documents, because the second upload's content may differ from what the
     first one has since become.
     """
-    if len(text.encode("utf-8")) > MAX_DOCUMENT_BYTES:
-        raise OkfDocumentError(f"That file is larger than the {MAX_DOCUMENT_BYTES // 1000}kB limit for one concept.")
-    frontmatter, _body = parse_document(text)
+    if title is not None:
+        fields, body = parse_document(text)
+        fields['title'] = title
+        text = f'---\n{yaml.safe_dump(fields, sort_keys=False)}---\n{body}'
+    frontmatter = validate_document_upload(text)
     # The title, not the upload's filename: the filename is often "Untitled
     # 3.md" or a temp name, while the title is what the user actually called
     # the concept and what every OKF listing shows. The filename is only the
@@ -263,17 +284,18 @@ async def register_document(*, owner_id: uuid.UUID, text: str, filename: str | N
     stem = frontmatter.get("title") or (Path(filename).stem if filename else "")
     slug = slugify(str(stem))
 
-    directory = allocate_storage_dir(owner_root(owner_id), slug)
+    directory = allocate_storage_dir(owner_root(owner_id), slug, db=db)
     try:
         ensure_command_safe(directory)
         (directory / f"{slug}.md").write_text(text, encoding="utf-8")
         return await mcp_service.register_server(
             name=server_name_for(owner_id, directory),
             transport="stdio",
-            command=command_for_bundle(directory),
+            command=command_for_bundle(directory, managed=True),
             owner_id=owner_id,
+            db=db, identifier=identifier, connect=connect,
         )
-    except Exception:
+    except BaseException:
         # The directory only exists because this call created it, so an
         # upload that fails anywhere after mkdir leaves nothing behind --
         # otherwise a rejected registration would silently burn the slug and
@@ -283,14 +305,7 @@ async def register_document(*, owner_id: uuid.UUID, text: str, filename: str | N
 
 
 async def delete_document(config: Any) -> None:
-    """Forget the registration AND remove the stored file.
-
-    The opposite of ``okf_bundles``' delete, deliberately: there, the
-    directory is the user's own and predates ASAREE. Here it's storage this
-    module created, so leaving it behind would just accumulate orphans no
-    screen in the app can reach.
-    """
-    directory = document_dir_for(config)
+    """Unregister while retaining managed knowledge needed by history."""
     await mcp_service.delete_server(config.id)
-    if directory is not None and directory.is_dir() and directory.is_relative_to(document_root()):
-        shutil.rmtree(directory, ignore_errors=True)
+    # Retain for historical consumers; registration removal alone does not
+    # establish that managed knowledge state is unreferenced.

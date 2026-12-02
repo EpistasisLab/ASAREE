@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -17,6 +16,7 @@ from asaree.models.factorial_replicate_result import FactorialReplicateResult
 from asaree.models.protocol import Protocol
 from asaree.models.protocol_run import ProtocolRun
 from asaree.models.result_read_model import ResultCellMetric, ResultCellRollup, ResultRefresh
+from asaree.services.experiment_run_results import RunResultsProjectionError
 from asaree.services.indexed_row_source import read_indexed_row_source
 from asaree.services.metrics import normalize_metrics
 from asaree.services.result_reads import (
@@ -296,18 +296,14 @@ async def rebuild_result_summary(db: AsyncSession, scope: ResultScope, generatio
 
         dataset = await db.get(RegisteredDataset, uuid.UUID(dataset_id)) if dataset_id else None
         if dataset is not None:
-            from pathlib import Path
-
-            from asaree.config import get_settings
             from asaree.services.dataset_row_csv import DatasetRowCsvError
 
             try:
-                indexed = await asyncio.to_thread(
-                    read_indexed_row_source,
-                    dataset_id=str(dataset.id),
-                    raw_path=dataset.raw_path,
-                    raw_sha256=dataset.raw_sha256,
-                    cache_root=Path(get_settings().result_row_index_dir),
+                protocol = await db.get(Protocol, scope.protocol_id)
+                if protocol is None:
+                    raise DatasetRowCsvError("source_unavailable", "owning protocol is unavailable")
+                indexed = await read_indexed_row_source(
+                    db, dataset_id=dataset.id, owner_id=protocol.owner_id,
                 )
                 row_count = len(indexed.rows)
             except DatasetRowCsvError:
@@ -457,14 +453,25 @@ async def refresh_result_summaries(_ctx: dict[str, Any]) -> None:
                 )
                 if experiment_id is None:
                     continue
-                scope = await resolve_result_scope(
-                    db,
-                    experiment_id=experiment_id,
-                    protocol_id=refresh.protocol_id,
-                    protocol_revision_id=refresh.protocol_revision_id,
-                    design_revision_id=refresh.design_revision_id,
-                    use_current_publication=False,
-                )
+                try:
+                    scope = await resolve_result_scope(
+                        db,
+                        experiment_id=experiment_id,
+                        protocol_id=refresh.protocol_id,
+                        protocol_revision_id=refresh.protocol_revision_id,
+                        design_revision_id=refresh.design_revision_id,
+                        use_current_publication=False,
+                    )
+                except RunResultsProjectionError as exc:
+                    if str(exc) != 'design_does_not_belong_to_experiment_version':
+                        raise
+                    # An old trigger could queue a draft design for a publication
+                    # with no design. Discard only this derived, invalid generation;
+                    # never relax the reader's publication boundary or delete runs.
+                    await db.execute(delete(ResultRefresh).where(
+                        ResultRefresh.scope_key == key, ResultRefresh.generation == refresh.generation))
+                    logger.warning('result_summary_obsolete_scope_discarded', extra={'scope_key': key})
+                    continue
                 if scope.key != key:
                     await db.execute(
                         update(ResultRefresh)

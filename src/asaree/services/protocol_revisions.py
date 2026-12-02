@@ -15,13 +15,16 @@ from asaree.models.factorial_replicate_result import FactorialReplicateResult
 from asaree.models.protocol import Protocol
 from asaree.models.protocol_revision import ProtocolRevision
 from asaree.models.protocol_run import ProtocolRun
-from asaree.services.dataset_row_csv import DatasetRowCsvError, read_row_source
+from asaree.services.dataset_inputs import freeze_dataset_inputs, retain_inputs
+from asaree.services.dataset_row_csv import DatasetRowCsvError
 from asaree.services.dataset_row_inputs import DatasetRowInputError, resolve_dataset_row_plan
 from asaree.services.datasets import get_dataset_by_name
 from asaree.services.design_revisions import get_current_revision
 from asaree.services.experiment_versions import experiment_settings, publication_matches_experiment
+from asaree.services.indexed_row_source import read_indexed_row_source
 from asaree.services.protocol_graph_schema import functional_protocol_graph_hash
 from asaree.services.sampling_snapshots import freeze_sampling, sampling_policy_is_current
+from asaree.services.skill_references import skill_projection, validate_references
 
 
 async def get_revision(db: AsyncSession, revision_id: uuid.UUID) -> ProtocolRevision | None:
@@ -39,6 +42,8 @@ async def publish_protocol(
     name: str | None = None, note: str | None = None,
 ) -> ProtocolRevision:
     """Freeze canvas, experiment settings, and generated design as one version."""
+    from asaree.services.package_reconstruction import require_configured
+
     protocol = (
         await db.execute(
             select(Protocol)
@@ -52,6 +57,7 @@ async def publish_protocol(
                         .with_for_update().execution_options(populate_existing=True))
         if protocol.experiment_id is not None else None
     )
+    await require_configured(db, protocol.experiment_id)
     design = await get_current_revision(db, experiment.id) if experiment is not None else None
     plan = resolve_dataset_row_plan(protocol.graph)
     if plan is not None:
@@ -132,18 +138,26 @@ async def publish_protocol(
                 raise DatasetRowInputError(
                     "mixed_driver_modes", "one dataset cannot use both per_row and whole_dataset inputs"
                 )
-        source = read_row_source(
-            dataset_id=str(registration.id), raw_path=registration.raw_path, raw_sha256=registration.raw_sha256
+        source = await read_indexed_row_source(
+            db, dataset_id=registration.id, owner_id=protocol.owner_id,
         )
         for binding in plan["bindings"]:
             missing = [column for column in binding["columns"] if column not in source.columns]
             if missing:
                 raise DatasetRowCsvError("invalid_columns", "selected columns are not present in the registered CSV")
+    dataset_inputs = await freeze_dataset_inputs(
+        db, protocol.graph, owner_id=owner_id or protocol.owner_id,
+        design_spec=experiment.design_spec if experiment is not None else None,
+    )
     published = await get_published_revision(db, protocol)
     unchanged = (
-        is_draft_published(protocol, published) and await publication_matches_experiment(db, protocol, published)
+        published is not None and is_draft_published(protocol, published)
+        and await publication_matches_experiment(db, protocol, published)
+        and published.dataset_inputs == dataset_inputs
     )
     if published is not None and unchanged:
+        if skill_projection(published.graph):
+            await validate_references(db, protocol.owner_id, publication_id=published.id)
         return published
     if experiment is not None and experiment.locked_at is not None:
         raise ValueError("Experiment is locked. Unlock it before publishing a changed experiment.")
@@ -186,11 +200,15 @@ async def publish_protocol(
             owner_id=owner_id or protocol.owner_id,
         ),
         experiment_snapshot=experiment_settings(experiment) if experiment is not None else None,
+        dataset_inputs=dataset_inputs,
         design_revision_id=design.id if design is not None else None,
         published_at=datetime.now(UTC),
     )
     db.add(revision)
     await db.flush()
+    if skill_projection(revision.graph):
+        await validate_references(db, protocol.owner_id, publication_id=revision.id)
+    retain_inputs(db, dataset_inputs, publication_id=revision.id)
     protocol.published_revision_id = revision.id
     await db.flush()
     # A published canvas creates a new definition of "current". Preserve any

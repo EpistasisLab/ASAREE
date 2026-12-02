@@ -24,7 +24,7 @@ from asaree.models.dataset import RegisteredDataset
 from asaree.models.protocol_revision import ProtocolRevision
 from asaree.models.protocol_run import ProtocolRun
 from asaree.services.dataset_factors import test_dataset_factor_values
-from asaree.services.dataset_row_csv import DatasetRowCsvError, project_row, read_row_source
+from asaree.services.dataset_row_csv import DatasetRowCsvError, project_row
 from asaree.services.dataset_row_inputs import DatasetRowInputError, resolve_dataset_row_plan
 from asaree.services.experiment_measurements import (
     blocking_measurement_plan_issues,
@@ -33,6 +33,7 @@ from asaree.services.experiment_measurements import (
 from asaree.services.experiment_versions import publication_matches_experiment, version_design_spec
 from asaree.services.experiments import get_experiment
 from asaree.services.factor_bindings import validate_factor_bindings
+from asaree.services.indexed_row_source import read_indexed_row_source
 from asaree.services.knowledge_factors import test_knowledge_factor_values
 from asaree.services.persona_factors import test_persona_factor_values
 from asaree.services.protocol_execution import (
@@ -124,6 +125,8 @@ class ProtocolRunResponse(BaseModel):
     replicate_result_id: uuid.UUID | None
     row_result_id: uuid.UUID | None = None
     dataset_row: dict[str, Any] | None = None
+    dataset_inputs: dict[str, Any] | None = Field(default=None, description="Null means unknown legacy provenance")
+    dataset_input_provenance: str = "legacy.unknown"
     factor_values: dict[str, Any] | None
     design_revision_id: uuid.UUID | None
     protocol_revision_id: uuid.UUID | None
@@ -264,6 +267,8 @@ class ProtocolRevisionResponse(BaseModel):
     run_count: int = 0
     result_count: int = 0
     graph: dict[str, Any]
+    dataset_inputs: dict[str, Any] | None = Field(default=None, description="Null means unknown legacy provenance")
+    dataset_input_provenance: str = "legacy.unknown"
     published_at: datetime
     experiment_snapshot: dict[str, Any] | None = None
     design_revision_id: uuid.UUID | None = None
@@ -413,14 +418,13 @@ async def create_protocol_endpoint(body: CreateProtocolRequest, user: CurrentUse
     if await get_protocol_by_name(db, body.name, owner_id=user.id) is not None:
         raise HTTPException(status_code=409, detail="A protocol with this name already exists")
     experiment_id = await _validated_experiment_id(body.experiment_id, db, user)
-    protocol = await create_protocol(
-        db,
-        name=body.name,
-        owner_id=user.id,
-        description=body.description,
-        experiment_id=experiment_id,
-        graph=body.graph,
-    )
+    try:
+        protocol = await create_protocol(
+            db, name=body.name, owner_id=user.id, description=body.description,
+            experiment_id=experiment_id, graph=body.graph,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return await _protocol_response(db, protocol)
 
 
@@ -454,7 +458,10 @@ async def update_protocol_endpoint(
             raise HTTPException(status_code=409, detail="A protocol with this name already exists")
     if "experiment_id" in fields:
         fields["experiment_id"] = await _validated_experiment_id(fields["experiment_id"], db, user)
-    protocol = await update_protocol(db, protocol_id, fields=fields)
+    try:
+        protocol = await update_protocol(db, protocol_id, fields=fields)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     assert protocol is not None  # existence already checked above
     return await _protocol_response(db, protocol)
 
@@ -473,6 +480,12 @@ async def publish_protocol_endpoint(
         # is_conversation_strategy.
         experiment = await get_experiment(db, protocol.experiment_id) if protocol.experiment_id else None
         design_spec = experiment.design_spec if experiment is not None else None
+        from asaree.services.package_reconstruction import ReadinessError, require_configured
+
+        try:
+            await require_configured(db, protocol.experiment_id)
+        except ReadinessError as exc:
+            raise HTTPException(422, detail={'message': 'Setup needed', 'issues': exc.issues}) from exc
         validate_coordination_strategy(design_spec, graph=protocol.graph)
         validate_stage_plan(design_spec)
         validate_prompt_references(graph=protocol.graph)
@@ -687,15 +700,14 @@ async def create_test_run_endpoint(
             if registration is None:
                 raise HTTPException(status_code=422, detail="Registered row source is unavailable.")
             try:
-                source = read_row_source(
-                    dataset_id=str(registration.id),
-                    raw_path=registration.raw_path,
-                    raw_sha256=registration.raw_sha256,
+                source = await read_indexed_row_source(
+                    db, dataset_id=registration.id, owner_id=user.id,
                 )
                 columns = list(
                     dict.fromkeys(column for binding in row_plan["bindings"] for column in binding["columns"])
                 )
                 selected_index = 0 if row_index is None else row_index
+                source = await source.fetch_rows(db, [selected_index])
                 dataset_row = project_row(source, row_index=selected_index, columns=columns)
             except DatasetRowCsvError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -789,16 +801,15 @@ async def run_single_node_endpoint(
         if registration is None:
             raise HTTPException(status_code=422, detail="Registered row source is unavailable.")
         try:
-            source = read_row_source(
-                dataset_id=str(registration.id),
-                raw_path=registration.raw_path,
-                raw_sha256=registration.raw_sha256,
+            source = await read_indexed_row_source(
+                db, dataset_id=registration.id, owner_id=user.id,
             )
             columns = row_binding["columns"]
             if not columns or set(columns) - set(source.columns):
                 raise DatasetRowCsvError(
                     "invalid_columns", "row input columns must exist in the registered CSV header"
                 )
+            source = await source.fetch_rows(db, [0 if row_index is None else row_index])
             dataset_row = project_row(source, row_index=0 if row_index is None else row_index, columns=columns)
         except DatasetRowCsvError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -894,8 +905,8 @@ async def create_cell_runs_endpoint(
                     if dataset is None or not dataset.raw_path or Path(dataset.raw_path).stat().st_size > 1024 * 1024:
                         oversized = True
                     else:
-                        source = read_row_source(
-                            dataset_id=str(dataset.id), raw_path=dataset.raw_path, raw_sha256=dataset.raw_sha256
+                        source = await read_indexed_row_source(
+                            db, dataset_id=dataset.id, owner_id=user.id,
                         )
                         oversized = oversized or len(identifiers) * len(source.rows) > 100
                 except (OSError, DatasetRowCsvError) as exc:

@@ -7,9 +7,22 @@ FROM node:22-slim
 
 WORKDIR /app
 
-COPY package.json package-lock.json* ./
-RUN npm install
+RUN apt-get update && apt-get install -y --no-install-recommends gosu \
+    && rm -rf /var/lib/apt/lists/* \
+    && chown node:node /app /home/node
+COPY scripts/container-entrypoint.sh /usr/local/bin/asaree-entrypoint
+RUN chmod 755 /usr/local/bin/asaree-entrypoint
+
+USER node:node
+COPY --chown=node:node frontend/package.json frontend/package-lock.json ./
+RUN npm ci
 
 EXPOSE 5173
 
-CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
+# Keep runtime writes out of retained dependency volumes, which can still be
+# owned by a previous image's UID. The runner loader needs no .vite-temp file.
+ENV ASAREE_VITE_CACHE_DIR=/tmp/asaree-vite \
+    ASAREE_RUNTIME_HOME=/home/node \
+    HOME=/home/node
+ENTRYPOINT ["asaree-entrypoint"]
+CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--configLoader", "runner"]

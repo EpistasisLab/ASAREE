@@ -63,9 +63,9 @@ from asaree.services import prompt_references
 from asaree.services.agent_cards import AgentCard, build_agent_card
 from asaree.services.coordination import coordination_strategy_slug
 from asaree.services.dataset_factors import validate_dataset_factors
-from asaree.services.dataset_row_csv import DatasetRowCsvError, project_row, read_row_source
+from asaree.services.dataset_row_csv import DatasetRowCsvError, project_row
 from asaree.services.dataset_row_inputs import DatasetRowInputError, resolve_dataset_row_plan
-from asaree.services.dataset_row_planning import enumerate_row_candidates
+from asaree.services.dataset_row_planning import iter_row_candidates
 from asaree.services.dataset_row_workspaces import prepare_agent_row_inputs, row_attempt_workspace_id
 from asaree.services.dataset_workspaces import (
     WorkspaceSeedError,
@@ -85,6 +85,7 @@ from asaree.services.experiments import get_experiment
 from asaree.services.factor_bindings import validate_factor_bindings
 from asaree.services.factorial_cells import get_replicate, list_replicates, upsert_replicate
 from asaree.services.factorial_row_results import claim_row_attempt, ensure_row_result, get_row_result
+from asaree.services.indexed_row_source import BATCH_SIZE, IndexedRowSource, next_batch, read_indexed_row_source
 from asaree.services.knowledge_factors import knowledge_id, validate_knowledge_factors
 from asaree.services.model_config import build_model_config
 from asaree.services.persona_factors import validate_persona_factors
@@ -1562,16 +1563,16 @@ def _materialize_script(workspace_id: str | None, node_id: str, code: str) -> st
         return ""
     safe_node = _UNSAFE_WORKSPACE_LABEL_CHAR.sub("_", node_id)
     try:
-        root = Path(WORKSPACE_ROOT).resolve()
+        root = _workspace_storage_root()
         directory = (root / workspace_id / "scripts").resolve()
         if root not in directory.parents:  # workspace_id is already sanitized; belt and braces
             return ""
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"{safe_node}.py"
         # Atomic: a tool reading this concurrently must never see a half-write.
-        tmp = directory / f"{safe_node}.py.tmp"
-        tmp.write_text(code)
-        tmp.replace(path)
+        from asaree_workspace_core.storage import atomic_write
+
+        atomic_write(path, code.encode())
     except OSError:
         logger.warning("script_materialize_failed", extra={"workspace_id": workspace_id, "node_id": node_id})
         return ""
@@ -1584,11 +1585,27 @@ def _script_workspace_id(workspace_id: str | None, protocol_run_id: uuid.UUID | 
     return workspace_id or (f"_protocol_runs/{protocol_run_id}/{safe_agent}" if protocol_run_id else None)
 
 
+_IMPORTED_WORKSPACE_ROOT = WORKSPACE_ROOT
+
+
+def _workspace_storage_root() -> Path:
+    if WORKSPACE_ROOT != _IMPORTED_WORKSPACE_ROOT:
+        return Path(WORKSPACE_ROOT).resolve()  # compatibility for explicit callers/tests
+    from asaree.config import get_settings
+
+    return Path(get_settings().dataset_workspace_dir).resolve()
+
+
 def _cleanup_adhoc_scripts(ambient_meta: dict[str, Any] | None) -> None:
     """Remove standalone-run script files after their consuming agent stops."""
-    adhoc_root = (Path(WORKSPACE_ROOT).resolve() / "_protocol_runs").resolve()
-    for item in (ambient_meta or {}).get("script_paths") or []:
-        path = Path(str(item.get("path") or "")).resolve()
+    scripts = (ambient_meta or {}).get("script_paths") or []
+    if not scripts:
+        return
+    from asaree_workspace_core.storage import resolve
+
+    adhoc_root = (_workspace_storage_root() / "_protocol_runs").resolve()
+    for item in scripts:
+        path = resolve(str(item.get("path") or "")).resolve()
         if adhoc_root not in path.parents:
             continue
         with contextlib.suppress(OSError):
@@ -1596,6 +1613,15 @@ def _cleanup_adhoc_scripts(ambient_meta: dict[str, Any] | None) -> None:
         for directory in (path.parent, path.parent.parent, path.parent.parent.parent):
             with contextlib.suppress(OSError):
                 directory.rmdir()
+
+
+def _durable_ambient(ambient: dict[str, Any]) -> dict[str, Any]:
+    from asaree_workspace_core.storage import managed_reference, map_ambient_paths
+
+    from asaree.services.managed_storage import roots
+
+    return map_ambient_paths(ambient, lambda value: managed_reference(Path(value), roots())
+                             if Path(value).is_absolute() else value)
 
 
 def _ambient_meta_for(
@@ -1690,6 +1716,13 @@ def _ambient_meta_for(
     )
     if dataset_names:
         meta["dataset_names"] = dataset_names
+    if "_dataset_input_scope" in graph:
+        meta["dataset_input_scope"] = graph["_dataset_input_scope"]
+        meta["dataset_inputs"] = [
+            pin for pin in graph.get("_attempt_dataset_inputs", {}).get("inputs", [])
+            if any(binding["agent_node_id"] == node_id and binding["dataset_node_id"] == pin["dataset_node_id"]
+                   for binding in graph.get("_attempt_dataset_inputs", {}).get("bindings", []))
+        ]
     if workspace_id:
         locators = slot_data_locators(workspace_id)
         if slots:
@@ -1827,8 +1860,11 @@ async def _resolve_node_dataset(
 
     seeded: list[tuple[str, str]] = []
     for name in names:
-        reg = await fetch_owned_registration(name, owner_id)
+        pinned = graph.get("_pinned_registrations")
+        reg = pinned.get(name) if pinned is not None else await fetch_owned_registration(name, owner_id)
         if reg is None:
+            if pinned is not None:
+                raise ProtocolValidationError("dataset_input.unpinned_selection: dataset has no resolved pin")
             logger.warning(
                 "workspace_preseed_failed", extra={"node_id": node_id, "dataset": name, "error": "not found"}
             )
@@ -1875,6 +1911,7 @@ async def _resolve_node_dataset(
             slot = slot_prefix if solo else f"{slot_prefix}:{name}"
         else:
             slot = None if solo else dataset_slot(name)
+        seed_kwargs: dict[str, Any] = {"pinned_registration": reg} if pinned is not None else {}
         try:
             opened = await seed_cell_workspace(
                 workspace_id=workspace_id,
@@ -1882,8 +1919,11 @@ async def _resolve_node_dataset(
                 owner_id=owner_id,
                 slot=slot,
                 stage_plan=stage_plan,
+                **seed_kwargs,
             )
         except WorkspaceSeedError as e:
+            if pinned is not None:
+                raise ProtocolValidationError(f"Pinned dataset workspace failed: {e}") from e
             logger.warning(
                 "workspace_preseed_failed",
                 extra={"workspace_id": workspace_id, "node_id": node_id, "dataset": name, "error": str(e)},
@@ -3991,18 +4031,14 @@ async def preview_node_prompt(
     dataset_row = None
     if row_binding is not None:
         async with get_session() as db:
-            registration = (await db.execute(select(
-                RegisteredDataset.id, RegisteredDataset.raw_path, RegisteredDataset.raw_sha256,
-            ).where(
+            registration = (await db.execute(select(RegisteredDataset).where(
                 RegisteredDataset.id == uuid.UUID(row_plan["driver_dataset_id"]),
                 RegisteredDataset.owner_id == owner_id,
-            ))).one_or_none()
-        if registration is None:
-            raise ProtocolValidationError("Registered row source is unavailable.")
-        source = read_row_source(
-            dataset_id=str(registration.id), raw_path=registration.raw_path,
-            raw_sha256=registration.raw_sha256,
-        )
+            ))).scalar_one_or_none()
+            if registration is None:
+                raise ProtocolValidationError("Registered row source is unavailable.")
+            source = await read_indexed_row_source(db, dataset_id=registration.id, owner_id=owner_id)
+            source = await source.fetch_rows(db, [0 if row_index is None else row_index])
         dataset_row = project_row(
             source, row_index=0 if row_index is None else row_index, columns=row_binding["columns"],
         )
@@ -4437,7 +4473,7 @@ async def _run_agent_node(
             # Precomputed by the caller when it also needed to know whether the
             # script got bound (_build_user_input's script_bound); recomputed
             # here only for a caller that didn't care.
-            **({"ambient_meta": resolved_ambient} if resolved_ambient else {}),
+            **({"ambient_meta": _durable_ambient(resolved_ambient)} if resolved_ambient else {}),
         },
     )
     timeout = fields["max_run_duration_seconds"] or get_settings().worker_job_timeout_seconds
@@ -4813,7 +4849,7 @@ async def plan_cell_runs(
     replicate_ids: set[uuid.UUID] | None = None,
     prevalidated: bool = False,
     validate_design_impact: bool = True,
-    indexed_source: Any | None = None,
+    indexed_source: IndexedRowSource | None = None,
 ) -> tuple[list[ProtocolRun], int]:
     """ "Run all cells": creates one pending :class:`ProtocolRun` per
     not-yet-completed replicate row under *experiment_id*, each carrying its
@@ -5026,10 +5062,8 @@ async def plan_cell_runs(
             if registration is None or experiment_owner != owner_id:
                 raise ProtocolValidationError("Registered row source is unavailable.")
             try:
-                source = indexed_source or read_row_source(
-                    dataset_id=str(registration.id),
-                    raw_path=registration.raw_path,
-                    raw_sha256=registration.raw_sha256,
+                source = indexed_source or await read_indexed_row_source(
+                    db, dataset_id=registration.id, owner_id=owner_id,
                 )
             except DatasetRowCsvError as exc:
                 raise ProtocolValidationError(str(exc)) from exc
@@ -5048,16 +5082,23 @@ async def plan_cell_runs(
                 raise ProtocolValidationError(str(exc)) from exc
             if retry_row_result_ids is not None:
                 planned_retries: list[tuple[uuid.UUID, uuid.UUID, str, dict, dict, uuid.UUID]] = []
+                # Retries are bounded by their requested slots; fetch each window
+                # before projection rather than querying once for every row.
+                retry_views = {}
+                retry_positions = [slot.row_index for slot, _, _ in retry_targets or []]
+                for start in range(0, len(retry_positions), BATCH_SIZE):
+                    window = await source.fetch_rows(db, retry_positions[start:start + BATCH_SIZE])
+                    retry_views.update(window.rows.values)
+                pinned_source = IndexedRowSource(
+                    source.dataset_id, source.raw_sha256, source.columns,
+                    type(source.rows)(len(source.rows), retry_views), source.owner_id, source.index_id,
+                )
                 for slot, latest, parent in retry_targets or []:
                     if slot.dataset_id != registration.id:
                         raise ProtocolValidationError("invalid_retry_target")
                     try:
-                        pinned_source = indexed_source or read_row_source(
-                            dataset_id=str(slot.dataset_id),
-                            raw_path=registration.raw_path,
-                            raw_sha256=registration.raw_sha256,
-                            expected_sha256=slot.raw_sha256,
-                        )
+                        if slot.raw_sha256 != source.raw_sha256:
+                            raise DatasetRowCsvError("source_hash_mismatch", "retry source differs from original")
                         patched_graph = apply_factor_bindings(revision.graph, parent.factor_values or {})
                         validate_coordination_strategy(design_spec, graph=patched_graph)
                         patched_plan = resolve_dataset_row_plan(patched_graph, design_spec)
@@ -5127,7 +5168,7 @@ async def plan_cell_runs(
                 for parent in selected_parents
             ]
             try:
-                candidates = enumerate_row_candidates(
+                candidates = iter_row_candidates(
                     parents=parent_values,
                     source=source,
                     graph=revision.graph,
@@ -5135,61 +5176,56 @@ async def plan_cell_runs(
                     protocol_revision_id=str(revision.id),
                     row_indices=row_indices,
                 )
-                planned = []
-                for candidate in candidates:
-                    patched_graph = apply_factor_bindings(revision.graph, candidate["factor_values"])
-                    validate_coordination_strategy(design_spec, graph=patched_graph)
-                    patched_plan = resolve_dataset_row_plan(patched_graph, design_spec)
-                    if patched_plan is None or patched_plan["driver_dataset_id"] != str(registration.id):
-                        raise DatasetRowInputError("driver_mismatch", "factor substitution changed the row driver")
-                    columns = list(
-                        dict.fromkeys(column for binding in patched_plan["bindings"] for column in binding["columns"])
-                    )
-                    view = project_row(source, row_index=candidate["dataset_row"]["row_index"], columns=columns)
-                    planned.append((candidate, view))
+                created: list[ProtocolRun] = []
+                skipped = 0
+                # Each window bounds row fetches, projections and slot claims.
+                # The returned runs are the existing public API's output.
+                while batch := next_batch(candidates):
+                    window = await source.fetch_rows(db, (item["dataset_row"]["row_index"] for item in batch))
+                    claims = []
+                    for candidate in batch:
+                        patched_graph = apply_factor_bindings(revision.graph, candidate["factor_values"])
+                        validate_coordination_strategy(design_spec, graph=patched_graph)
+                        patched_plan = resolve_dataset_row_plan(patched_graph, design_spec)
+                        if patched_plan is None or patched_plan["driver_dataset_id"] != str(registration.id):
+                            raise DatasetRowInputError("driver_mismatch", "factor substitution changed the row driver")
+                        columns = list(dict.fromkeys(
+                            column for binding in patched_plan["bindings"] for column in binding["columns"]
+                        ))
+                        view = project_row(window, row_index=candidate["dataset_row"]["row_index"], columns=columns)
+                        row_result = await ensure_row_result(
+                            db, experiment_id=experiment_id,
+                            design_revision_id=uuid.UUID(candidate["design_revision_id"]),
+                            protocol_revision_id=revision.id,
+                            replicate_result_id=uuid.UUID(candidate["replicate_result_id"]),
+                            dataset_id=registration.id, raw_sha256=source.raw_sha256,
+                            row_index=candidate["dataset_row"]["row_index"],
+                        )
+                        expected = row_result.run_id if candidate["replicate_label"] in requested_reruns else None
+                        claims.append((row_result.id, candidate, view, expected))
+                    window_runs = []
+                    for row_result_id, candidate, view, expected in sorted(claims, key=lambda item: item[0].int):
+                        run = await claim_row_attempt(
+                            db, row_result_id=row_result_id, expected_run_id=expected,
+                            allow_completed=candidate["replicate_label"] in requested_reruns,
+                            create_kwargs={
+                                "protocol_id": protocol_id, "owner_id": owner_id,
+                                "replicate_label": candidate["replicate_label"],
+                                "factor_values": candidate["factor_values"],
+                                "replicate_result_id": uuid.UUID(candidate["replicate_result_id"]),
+                                "design_revision_id": uuid.UUID(candidate["design_revision_id"]),
+                                "protocol_revision_id": revision.id, "dataset_row": view,
+                            },
+                        )
+                        if run is None:
+                            skipped += 1
+                        else:
+                            window_runs.append(run)
+                    order = {row_id: i for i, (row_id, _, _, _) in enumerate(claims)}
+                    created.extend(sorted(window_runs, key=lambda run: order[run.row_result_id]))
+                return created, skipped
             except (DatasetRowInputError, DatasetRowCsvError) as exc:
                 raise ProtocolValidationError(str(exc)) from exc
-
-            created: list[ProtocolRun] = []
-            skipped = 0
-            claims = []
-            for candidate, view in planned:
-                row_result = await ensure_row_result(
-                    db,
-                    experiment_id=experiment_id,
-                    design_revision_id=uuid.UUID(candidate["design_revision_id"]),
-                    protocol_revision_id=revision.id,
-                    replicate_result_id=uuid.UUID(candidate["replicate_result_id"]),
-                    dataset_id=registration.id,
-                    raw_sha256=source.raw_sha256,
-                    row_index=candidate["dataset_row"]["row_index"],
-                )
-                expected_run_id = row_result.run_id if candidate["replicate_label"] in requested_reruns else None
-                claims.append((row_result.id, candidate, view, expected_run_id))
-            for row_result_id, candidate, view, expected_run_id in sorted(claims, key=lambda item: item[0].int):
-                run = await claim_row_attempt(
-                    db,
-                    row_result_id=row_result_id,
-                    expected_run_id=expected_run_id,
-                    allow_completed=candidate["replicate_label"] in requested_reruns,
-                    create_kwargs={
-                        "protocol_id": protocol_id,
-                        "owner_id": owner_id,
-                        "replicate_label": candidate["replicate_label"],
-                        "factor_values": candidate["factor_values"],
-                        "replicate_result_id": uuid.UUID(candidate["replicate_result_id"]),
-                        "design_revision_id": uuid.UUID(candidate["design_revision_id"]),
-                        "protocol_revision_id": revision.id,
-                        "dataset_row": view,
-                    },
-                )
-                if run is None:
-                    skipped += 1
-                else:
-                    created.append(run)
-            candidate_order = {row_id: index for index, (row_id, _, _, _) in enumerate(claims)}
-            created.sort(key=lambda run: candidate_order[run.row_result_id])
-            return created, skipped
     elif resolve_dataset_row_plan(revision.graph if revision is not None else graph, design_spec) is not None:
         raise ProtocolValidationError("Published protocol revision does not match the requested protocol and graph.")
 
@@ -5385,12 +5421,12 @@ async def plan_single_replicate_run(
         if registration is None or experiment.owner_id != owner_id:
             raise ProtocolValidationError("Registered row source is unavailable.")
         try:
-            source = read_row_source(dataset_id=str(registration.id), raw_path=registration.raw_path,
-                                     raw_sha256=registration.raw_sha256)
+            source = await read_indexed_row_source(db, dataset_id=registration.id, owner_id=owner_id)
             columns = list(dict.fromkeys(column for binding in row_plan["bindings"] for column in binding["columns"]))
             if not columns or set(columns) - set(source.columns):
                 raise DatasetRowCsvError("invalid_columns", "row input columns must exist in the registered CSV header")
             selected_index = 0 if row_index is None else row_index
+            source = await source.fetch_rows(db, [selected_index])
             view = project_row(source, row_index=selected_index, columns=columns)
         except (DatasetRowCsvError, IndexError) as exc:
             raise ProtocolValidationError(str(exc)) from exc
@@ -5536,6 +5572,9 @@ async def _run_single_node(
     # synthetic per-run label (see _effective_cell_label).
     effective_cell_label = _effective_cell_label(None, protocol_run_id)
     workspace_id = _compute_workspace_id(experiment_id, None, protocol_run_id)
+    if "_dataset_input_scope" in graph:
+        from asaree.services.dataset_inputs import attempt_workspace_id
+        workspace_id = attempt_workspace_id(experiment_id, protocol_run_id)
     if dataset_row is not None:
         workspace_id = row_attempt_workspace_id(protocol_run_id)
     async with get_session() as db:
@@ -5611,10 +5650,10 @@ async def run_protocol(protocol_run_id: uuid.UUID) -> None:
     row_context_mode = False
     dataset_row = None
     async with get_session() as db:
-        run = await db.execute(
+        run_result = await db.execute(
             select(ProtocolRun).where(ProtocolRun.id == protocol_run_id).with_for_update()
         )
-        run = run.scalar_one_or_none()
+        run = run_result.scalar_one_or_none()
         if run is None:
             return
         row_mode = run.row_result_id is not None and run.replicate_result_id is not None
@@ -5692,6 +5731,25 @@ async def run_protocol(protocol_run_id: uuid.UUID) -> None:
             if pinned is not None and pinned.design_spec is not None:
                 pinned_spec = pinned.design_spec
 
+        from asaree.services.dataset_inputs import (
+            DatasetInputError,
+            attempt_workspace_id,
+            prepare_attempt_graph,
+            validate_workspace_inputs,
+        )
+        try:
+            graph = await prepare_attempt_graph(db, run, graph)
+            # Row snapshots have their own private layout and source/view
+            # manifests in dataset_row_workspaces; never open them as a
+            # whole-dataset Workspace.
+            if run.dataset_inputs is not None and not row_context_mode:
+                workspace = attempt_workspace_id(experiment_id, run.id)
+                validate_workspace_inputs(workspace, run.dataset_inputs, graph["_dataset_input_scope"])
+        except (DatasetInputError, ValueError, OSError) as exc:
+            prefix = "Row source validation failed" if row_context_mode else "Dataset input validation failed"
+            await set_status(db, protocol_run_id, status="failed", error=f"{prefix}: {exc}")
+            return
+
         row_source = None
         row_plan = None
         if row_context_mode:
@@ -5711,12 +5769,10 @@ async def run_protocol(protocol_run_id: uuid.UUID) -> None:
                 ).scalar_one_or_none()
                 if registration is None:
                     raise DatasetRowCsvError("source_unavailable", "registered row source is unavailable")
-                row_source = read_row_source(
-                    dataset_id=str(registration.id),
-                    raw_path=registration.raw_path,
-                    raw_sha256=registration.raw_sha256,
-                    expected_sha256=dataset_row["raw_sha256"],
+                row_source = await read_indexed_row_source(
+                    db, dataset_id=registration.id, owner_id=owner_id, expected_sha256=dataset_row["raw_sha256"],
                 )
+                row_source = await row_source.fetch_rows(db, [dataset_row["row_index"]])
                 projected = project_row(
                     row_source, row_index=dataset_row["row_index"], columns=dataset_row["columns"]
                 )
@@ -5731,7 +5787,10 @@ async def run_protocol(protocol_run_id: uuid.UUID) -> None:
                         "dataset_id": row_plan["driver_dataset_id"],
                         "dataset_name": str(config.get("dataset_name") or registration.name),
                         "row_index": dataset_row["row_index"],
-                        "target_column": registration.target_column or "",
+                        "target_column": next((
+                            pin["target_column"] for pin in (run.dataset_inputs or {}).get("inputs", [])
+                            if pin["dataset_id"] == row_plan["driver_dataset_id"]
+                        ), ""),
                     })
                 row_plan["bindings"] = bindings
                 if row_mode:
@@ -5785,6 +5844,8 @@ async def run_protocol(protocol_run_id: uuid.UUID) -> None:
 
     effective_cell_label = _effective_cell_label(replicate_label, protocol_run_id)
     workspace_id = _compute_workspace_id(experiment_id, replicate_label, protocol_run_id)
+    if "_dataset_input_scope" in graph:
+        workspace_id = attempt_workspace_id(experiment_id, protocol_run_id)
     if row_context_mode:
         # Every workspace-backed write in a row attempt (including direct
         # tool steps and Script materialization) belongs to this attempt's

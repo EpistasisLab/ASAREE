@@ -7,6 +7,8 @@ import csv
 import io
 import json
 import logging
+import re
+import shutil
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -34,10 +36,16 @@ logger = logging.getLogger(__name__)
 RETENTION = timedelta(hours=24)
 
 
-def export_path(identifier: uuid.UUID, *, metadata: bool = False) -> Path:
+def package_filename(experiment_name: str, *, version: int, metadata: bool = False) -> str:
+    """Identify the experiment and the published version contained in a package."""
+    stem = re.sub(r'[^a-zA-Z0-9_-]+', '-', experiment_name.strip()).strip('-') or 'experiment'
+    return f"{stem}-v{version}.{'manifest.json' if metadata else 'zip'}"
+
+
+def export_path(identifier: uuid.UUID, *, metadata: bool = False, package: bool = False) -> Path:
     root = Path(get_settings().result_export_dir)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return root / f"{identifier}.{'schema.json' if metadata else 'csv'}"
+    return root / f"{identifier}.{'schema.json' if metadata else 'zip' if package else 'csv'}"
 
 
 def download_token(job: ResultJob) -> str:
@@ -93,8 +101,12 @@ async def relay_exports(_ctx: dict[str, Any]) -> None:
                 export_path(identifier),
                 export_path(identifier, metadata=True),
                 export_path(identifier).with_suffix(".part"),
+                export_path(identifier, package=True),
+                export_path(identifier, package=True).with_suffix(".part"),
             ):
                 await asyncio.to_thread(path.unlink, missing_ok=True)
+            for staging in export_path(identifier).parent.glob(f".{identifier}-package-*"):
+                await asyncio.to_thread(shutil.rmtree, staging, ignore_errors=True)
         if expired:
             await db.execute(update(ResultJob).where(ResultJob.id.in_(expired)).values(status="expired"))
     pool = await _get_pool()
@@ -226,6 +238,13 @@ async def execute_result_export(_ctx: dict[str, Any], job_id: str) -> None:
             job = await db.get(ResultJob, identifier)
             if job is None or job.kind != "export" or job.status not in ("pending", "running"):
                 return
+            if job.params.get("selection", {}).get("format") == "experiment_package":
+                from asaree.services.experiment_packages import execute_package
+
+                destination = export_path(identifier, package=True)
+                temporary = destination.with_suffix(".part")
+                await execute_package(db, job, temporary, destination)
+                return
             scope = await job_scope(db, job)
             async with get_session() as status_db:
                 await status_db.execute(
@@ -253,15 +272,24 @@ async def execute_result_export(_ctx: dict[str, Any], job_id: str) -> None:
                         checkpoint = time.monotonic()
 
                 schema = await _write_analysis_csv(db, job, scope, write)
+                import os
+
+                output.flush()
+                os.fsync(output.fileno())
+            if temporary.stat().st_size != written:
+                raise OSError("Export size verification failed")
             await asyncio.to_thread(temporary.replace, destination)
-            await asyncio.to_thread(export_path(identifier, metadata=True).write_text, json.dumps(schema, indent=2))
+            from asaree_workspace_core.storage import atomic_write
+
+            await asyncio.to_thread(atomic_write, export_path(identifier, metadata=True),
+                                    json.dumps(schema, indent=2).encode())
             async with get_session() as status_db:
                 await status_db.execute(
                     update(ResultJob)
                     .where(ResultJob.id == identifier, ResultJob.status != "cancelled")
                     .values(status="completed", progress={"bytes": written}, error=None)
                 )
-    except Exception:
+    except (Exception, asyncio.CancelledError) as exc:
         logger.exception("result_export_failed", extra={"job_id": job_id})
         async with get_session() as db:
             await db.execute(
@@ -270,3 +298,5 @@ async def execute_result_export(_ctx: dict[str, Any], job_id: str) -> None:
                 .values(status="failed", error="Export failed. Request a new export to retry.")
             )
         await asyncio.to_thread(temporary.unlink, missing_ok=True)
+        if isinstance(exc, asyncio.CancelledError):
+            raise

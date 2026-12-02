@@ -35,6 +35,7 @@ import type { Run, RunStep } from '@/types/runs'
 import type { Skill, SkillListResponse, SkillUrlPreview } from '@/types/skills'
 import type { StatsAnalysis, StatsSource } from '@/types/stats'
 import type { Persona } from '@/types/personas'
+import type { PackageImport, PackageFile } from '@/types/packageImports'
 import type { AttemptDetail, AttemptPage, CellMetricObservationPage, CursorPage, ExecutionCell, ExecutionSlot, ExecutionSummary, ResultJob, UsageDistribution } from '@/types/executionResults'
 
 const ACCESS_TOKEN_KEY = 'asaree_access_token'
@@ -120,17 +121,18 @@ async function authedFetch(path: string, options: RequestOptions = {}): Promise<
   const { body, skipAuthRetry, headers, ...rest } = options
   const token = getStoredAccessToken()
   const isFormData = body instanceof FormData
+  const isBlob = body instanceof Blob
 
   const doFetch = () =>
     fetch(`/api${path}`, {
       ...rest,
       credentials: 'include',
       headers: {
-        ...(body !== undefined && !isFormData ? { 'Content-Type': 'application/json' } : {}),
+        ...(body !== undefined && !isFormData && !isBlob ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...headers,
       },
-      body: isFormData ? (body as FormData) : body !== undefined ? JSON.stringify(body) : undefined,
+      body: isBlob ? body : isFormData ? (body as FormData) : body !== undefined ? JSON.stringify(body) : undefined,
     })
 
   let res = await doFetch()
@@ -168,6 +170,27 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 async function requestBlob(path: string, options: RequestOptions = {}): Promise<Blob> {
   const res = await authedFetch(path, options)
   return res.blob()
+}
+
+const importBase = '/experiment-package-imports'
+export const packageImportsApi = {
+  list: (experimentId?: string) => request<PackageImport[]>(`${importBase}${experimentId ? `?experiment_id=${experimentId}` : ''}`),
+  create: (requestKey: string) => request<PackageImport>(importBase, { method: 'POST', body: { request_key: requestKey } }),
+  upload: (id: string, file: File, signal?: AbortSignal) => request<PackageImport>(`${importBase}/${id}/upload`, { method: 'PUT', body: file, signal }),
+  get: (id: string) => request<PackageImport>(`${importBase}/${id}`),
+  command: (id: string, command: 'cancel' | 'retry') => request<PackageImport>(`${importBase}/${id}/${command}`, { method: 'POST' }),
+  resolveResources: (id: string, choices: import('@/types/packageImports').ImportResourceChoice[]) => request<PackageImport>(`${importBase}/${id}/resolutions`, { method: 'POST', body: { choices } }),
+  validateResourceNames: (id: string, choices: import('@/types/packageImports').ImportResourceChoice[], signal?: AbortSignal) =>
+    request<{ errors: Record<string, string> }>(`${importBase}/${id}/validate-resource-names`, { method: 'POST', body: { choices }, signal }),
+  comparePersona: (id: string, sourceId: string, candidateId: string, fingerprint: string, signal?: AbortSignal) =>
+    request<import('@/types/packageImports').PersonaImportComparison>(`${importBase}/${id}/persona-comparison?${new URLSearchParams({ source_id: sourceId, candidate_id: candidateId, fingerprint })}`, { signal }),
+  compareResource: (id: string, kind: Exclude<import('@/types/packageImports').ImportResourceConflict['kind'], 'persona'>,
+    sourceId: string, candidateId: string, fingerprint: string, path?: string, signal?: AbortSignal) =>
+    request<import('@/types/packageImports').ResourceImportComparison>(`${importBase}/${id}/resource-comparison?${new URLSearchParams({ kind, source_id: sourceId, candidate_id: candidateId, fingerprint, ...(path === undefined ? {} : { path }) })}`, { signal }),
+  files: (id: string, offset = 0) => request<{ items: PackageFile[]; next_offset: number | null }>(`${importBase}/${id}/files?offset=${offset}`),
+  source: (id: string, path?: string) => requestBlob(`${importBase}/${id}/source${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+  readiness: (id: string) => request<import('@/types/packageImports').ImportReadiness>(`${importBase}/${id}/readiness`),
+  selectConnection: (id: string, kind: 'mcp' | 'provider', sourceId: string, destinationId: string) => request<import('@/types/packageImports').ImportReadiness>(`${importBase}/${id}/connections`, { method: 'POST', body: { kind, source_id: sourceId, destination_id: destinationId } }),
 }
 
 export const authApi = {
@@ -238,7 +261,7 @@ export const experimentsApi = {
     request<{ items: { id: string; sequence: number; iteration: number | null; phase: string; preview: string | null }[]; next_after: number | null }>(`/experiments/${id}/execution-results/attempts/${runId}/nodes/${encodeURIComponent(nodeId)}/trace${resultPageQuery(scope, { after })}`, { signal }),
   getExecutionStep: (id: string, runId: string, nodeId: string, stepId: string, scope: ResultsScope, offset: number, signal?: AbortSignal) =>
     request<{ text: string; next_offset: number | null }>(`/experiments/${id}/execution-results/attempts/${runId}/nodes/${encodeURIComponent(nodeId)}/trace/${stepId}${resultPageQuery(scope, { offset })}`, { signal }),
-  createResultJob: (id: string, scope: ResultsScope, command: { kind: ResultJob['kind']; request_key: string; cell_id?: string; replicate_ids?: string[]; row_indices?: number[]; rerun_slot_ids?: string[]; rerun_completed?: boolean }, signal?: AbortSignal) =>
+  createResultJob: (id: string, scope: ResultsScope, command: { kind: ResultJob['kind']; request_key: string; cell_id?: string; replicate_ids?: string[]; row_indices?: number[]; rerun_slot_ids?: string[]; rerun_completed?: boolean; format?: 'analysis_csv' | 'experiment_package'; include_results?: false }, signal?: AbortSignal) =>
     request<ResultJob>(`/experiments/${id}/execution-results/jobs${scopeQuery(scope)}`, { method: 'POST', body: command, signal }),
   getResultJob: (id: string, jobId: string, signal?: AbortSignal) =>
     request<ResultJob>(`/experiments/${id}/execution-results/jobs/${jobId}`, { signal }),

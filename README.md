@@ -24,6 +24,36 @@ integration. Motoro ships no HTTP layer, no auth, and no UI; ASAREE adds those,
 plus the experiment/protocol/dataset model, and depends on Motoro as a pinned
 library — in-process, not a service call.
 
+## Registered skills
+
+ASAREE treats registered skills as immutable. Instructions, discovery metadata,
+and bundled files live in Motoro's existing `skills` and `skill_files` tables;
+canvases keep skill IDs. Register changed content under a new name. ASAREE's
+update and Markdown/folder replacement routes return HTTP 409, including for
+older SDKs. Progressive disclosure continues through Motoro's native skill handling.
+
+ASAREE's `skill_references` table retains IDs for draft canvases, experiment
+factor choices, design revisions, published experiment versions, and runs.
+Deleting a referenced skill returns HTTP 409 with its retained usages. Removing
+a draft node does not release published versions or historical runs. Deletion
+also checks Motoro's retained agent configurations and agent-run snapshots;
+deleting an experiment alone does not erase those runtime records. Reference
+rows disappear with their owning records; no skill content is copied or garbage
+collected. Position and unrelated configuration saves do not resolve skill
+bundles or update reference rows.
+
+Apply ASAREE's migrations before running the application. The migration backfills
+references without changing historical definitions. After migration, run:
+
+```sh
+uv run python -m asaree.services.skill_references
+```
+
+The audit prints unavailable references and exits nonzero if any are found.
+Missing/deleted sources need explicit repair in the draft and a new publication;
+their historical content cannot be inferred. The policy governs ASAREE's own
+writes. Direct Motoro calls and database administration remain outside it.
+
 ## Releases and development
 
 For installation, reproducible research, and production deployments, use a
@@ -67,12 +97,49 @@ git clone --branch develop https://github.com/EpistasisLab/ASAREE.git
 That brings up Postgres, Redis, both migration steps, the API, the run worker,
 and the frontend.
 
+Compose automatically creates `data/` and `backups/` and prepares their ownership
+before backups and migrations. On Linux it uses the owner of the checkout's
+public `LICENSE` file, so files remain accessible from your host account. Existing
+root-owned application files are repaired automatically; no manual `chown` or
+UID/GID configuration is needed for a normal local install or upgrade.
+
+The short startup bootstrap runs as root, then replaces itself with the
+application command running under that non-root identity. File contents and
+private permissions are preserved. Storage preparation does not follow symlinks,
+cross nested mounts, or touch the PostgreSQL volume. It fails explicitly if it
+cannot safely repair ownership, including ownership changes to hard-linked files.
+
+Custom deployments can optionally set positive `ASAREE_UID` and `ASAREE_GID`
+values in the Compose environment file to select a dedicated service account.
+These are runtime settings; recreate the services after changing them. Root-owned
+checkouts default to `1000:1000`. Direct image use also defaults to a non-root
+account. Custom storage roots, external mounts, and user-namespace mappings remain
+the deployment operator's responsibility.
+
+The development frontend loads Vite
+configuration without writing into `node_modules` and keeps its runtime cache
+in `/tmp/asaree-vite`, so retained root-owned dependencies can remain read-only.
+When dependencies themselves change, recreate the frontend's anonymous volume:
+`docker compose up -d --build --force-recreate --renew-anon-volumes asaree-frontend`.
+The dedicated storage preparation service changes ownership only where it differs
+from the selected account. Application processes do not perform ownership repair.
+Private import scratch directories and backup files retain their restrictive
+permissions; matching ownership gives host tools access without widening them.
+
 **2. Check it came up.**
 
 ```bash
 docker compose ps       # the two migrate services read "Exited (0)" — that's success
 curl localhost:8000/health
 ```
+
+The API reconnects saved MCP servers before it becomes ready. Its health check
+allows a two-minute startup grace period; it reports healthy as soon as
+`/health` responds successfully. For instances with many or slow connections,
+set `ASAREE_STARTUP_GRACE_PERIOD` (for example, `300s`) in the Compose environment
+and recreate the API container. If Compose previously stopped waiting but API
+logs now show successful `/health` requests, rerun `docker compose up -d` with
+your usual Compose files to start the waiting services.
 
 **3. Register.** Open <http://localhost:5173> and create an account.
 
@@ -237,12 +304,43 @@ slowest test durations for both backend tiers. New expensive tests should use
 
 The frontend hot-reloads from your checkout; backend changes need a rebuild.
 
+See [managed storage operations](docs/managed-storage.md) for shared root and
+override precedence, relocation inventory, reference migration, retention,
+rollback, and coordinated backup/restore of both databases and managed files.
+
 `docker compose up -d --build` also runs pending database migrations. The
 one-shot `motoro-migrate` service upgrades Motoro's `motoro` database first;
 `asaree-migrate` then upgrades ASAREE's `asaree` database. The API and worker
 start only after both migration services exit successfully.
 `docker compose restart asaree-app` restarts only that service and does not
 rerun the migration services.
+
+Dataset split migration `94b6c8d0e2f4` must run online with the existing dataset
+storage mounted and `ASAREE_DATASET_STORAGE_DIR` pointing to its original root.
+It preserves available source and partition bytes in place, creates relative
+artifact references, and makes the preserved legacy split current. Missing files
+and recorded hash mismatches produce migration warnings and explicit artifact
+statuses; unknown split provenance stays unknown. A newly computed hash records
+the file observed during migration, not an old execution's input. Missing files
+outside the configured root retain their original location as `legacy_path`
+diagnostic evidence and receive an unavailable managed key. Existing files outside
+the configured root stop the migration so the mount/configuration can be corrected.
+Back up dataset storage together with PostgreSQL before applying it.
+
+Quick and manual split requests now create new split IDs and unique partition
+files. `GET /api/datasets/{id}/splits` lists history; `GET` on
+`/api/datasets/{id}/splits/{split_id}` retrieves its artifacts and provenance;
+`PUT /api/datasets/{id}/splits/{split_id}/selection` makes it current. Dataset
+responses retain the selected split's paths and metadata for compatibility.
+Published experiment versions and execution attempts pin their dataset inputs;
+changing the current split affects future selections, not retained publications.
+
+An online downgrade restores the current split's compatibility fields and source
+path without changing files. Older split files remain on disk, but their history
+records are removed by the downgrade; restore the database backup to recover those
+records. Interrupted preparations can leave unreferenced `.preparing` directories
+or complete split directories without committed records. They are never listed
+as splits; retain them for inspection until reference-aware cleanup is available.
 
 Before upgrading an existing production deployment, back up both databases.
 Then check out the desired release tag and recreate the stack:

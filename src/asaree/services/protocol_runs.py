@@ -110,6 +110,12 @@ async def create_protocol_run(
     ``target_node_id`` is set only for a single-node "Play" run (see
     ``ProtocolRun`` model's own comment) -- mutually exclusive with
     replicate_label/factor_values in practice, though nothing enforces that here."""
+    # Imports never expose source snapshots as executable publications.
+    from asaree.services.package_reconstruction import require_configured
+
+    imported_protocol = await db.get(Protocol, protocol_id)
+    if imported_protocol is not None:
+        await require_configured(db, imported_protocol.experiment_id, validate_draft=protocol_revision_id is None)
     if dataset_row is not None:
         _validate_dataset_row_snapshot(dataset_row)
     row_slot: FactorialRowResult | None = None
@@ -137,6 +143,18 @@ async def create_protocol_run(
     reference_values: dict[str, Any] = {}
     protocol = await db.get(Protocol, protocol_id)
     publication = await db.get(ProtocolRevision, protocol_revision_id) if protocol_revision_id else None
+    from asaree.services.dataset_inputs import resolve_attempt_inputs, retain_inputs
+    from asaree.services.protocol_execution import apply_factor_bindings
+
+    if publication is not None and (
+        publication.protocol_id != protocol_id or protocol is None or protocol.owner_id != owner_id
+    ):
+        raise ValueError("invalid_publication_scope")
+    dataset_inputs = resolve_attempt_inputs(
+        publication.dataset_inputs if publication is not None else None,
+        apply_factor_bindings(publication.graph, factor_values or {}) if publication is not None else {},
+        dataset_row=dataset_row, target_node_id=target_node_id,
+    )
     if protocol is not None and protocol.experiment_id is not None:
         experiment = await db.get(ResearchExperiment, protocol.experiment_id)
         if experiment is not None:
@@ -172,6 +190,7 @@ async def create_protocol_run(
         replicate_result_id=None if snapshot_only_row else replicate_result_id,
         row_result_id=row_result_id,
         dataset_row=dataset_row,
+        dataset_inputs=dataset_inputs,
         target_node_id=target_node_id,
         design_revision_id=design_revision_id,
         protocol_revision_id=protocol_revision_id,
@@ -204,6 +223,12 @@ async def create_protocol_run(
     )
     db.add(run)
     await db.flush()
+    from asaree.services.skill_references import skill_projection, validate_references
+
+    retained_graph = publication.graph if publication else protocol.graph if protocol else {}
+    if skill_projection(retained_graph):
+        await validate_references(db, owner_id, run_id=run.id)
+    retain_inputs(db, dataset_inputs, run_id=run.id)
     if row_slot is not None:
         row_slot.run_id = run.id
         row_slot.workspace_id = None

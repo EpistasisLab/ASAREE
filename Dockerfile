@@ -22,7 +22,7 @@ WORKDIR /app
 # postgresql-client: pg_dump/pg_restore for the pre-migration backup step
 # (asaree/migrations/backup.py). Debian's client is newer than the pg16 server,
 # which pg_dump supports; restore with this same image's pg_restore.
-RUN apt-get update && apt-get install -y --no-install-recommends git postgresql-client \
+RUN apt-get update && apt-get install -y --no-install-recommends git gosu postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir uv
 
@@ -82,6 +82,9 @@ COPY src/ ./src/
 # `docker exec asaree-app python scripts/<name>.py ...`, not imported by the
 # app itself, but still needs to actually be in the image to be runnable.
 COPY scripts/ ./scripts/
+COPY scripts/container-entrypoint.sh /usr/local/bin/asaree-entrypoint
+COPY scripts/prepare-container-storage.py /usr/local/lib/asaree/prepare-storage.py
+RUN chmod 755 /usr/local/bin/asaree-entrypoint
 
 # Fast: every dependency is already installed above from cache; this just
 # links the local `asaree` package itself (editable install -- reads src/
@@ -126,6 +129,19 @@ RUN --mount=type=bind,from=gitdir,target=/app/.git,readwrite \
 
 ENV PATH="/app/.venv/bin:$PATH"
 
+# Direct image use defaults to a non-root account. Compose's bootstrap infers
+# the host identity at runtime, then execs every application command non-root.
+RUN groupadd --gid 1000 asaree \
+    && useradd --uid 1000 --gid asaree --create-home --no-log-init asaree \
+    && install -d -o asaree -g asaree /app/data /app/backups
+
+# Code and dependencies stay immutable at runtime, including dev source mounts.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/home/asaree \
+    UV_CACHE_DIR=/home/asaree/.cache/uv
+USER asaree:asaree
+ENTRYPOINT ["asaree-entrypoint"]
+
 EXPOSE 8000
 
 CMD ["uvicorn", "asaree.app:app", "--host", "0.0.0.0", "--port", "8000"]
@@ -135,6 +151,8 @@ CMD ["uvicorn", "asaree.app:app", "--host", "0.0.0.0", "--port", "8000"]
 # dependency layer above. The git context is required for the same hatch-vcs
 # reason as the application install.
 FROM application AS test
+
+USER root
 
 COPY tests/ ./tests/
 # Publication contract tests read these fixtures at their repository-relative path.
@@ -150,8 +168,9 @@ COPY frontend/src/lib/metricCatalog.ts ./frontend/src/lib/metricCatalog.ts
 RUN --mount=type=bind,from=gitdir,target=/app/.git,readwrite \
     --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     git -C /app ls-files -d -z | xargs -0 -r git -C /app update-index --assume-unchanged \
-    && uv sync --frozen --group dev
+    && UV_CACHE_DIR=/root/.cache/uv uv sync --frozen --group dev
 
+USER asaree:asaree
 CMD ["pytest", "tests/", "-q", "--tb=short"]
 
 # Keep the default build target as the production application. Merely adding

@@ -29,9 +29,8 @@ services:
     volumes:
       - ./data:/app/data
       - ./src:/app/src
-      # Read-only: the container runs as root, so a writable mount would leave
-      # root-owned __pycache__ directories scattered through the host checkout.
-      # Python simply skips writing bytecode when it can't.
+      # Dependencies stay read-only; Python bytecode writing is disabled in the
+      # image so development source mounts never collect container caches.
       #
       # This is a plain directory overlay rather than an editable install --
       # safe only while Motoro's own dependencies are unchanged, since uv never

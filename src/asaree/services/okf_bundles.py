@@ -47,11 +47,14 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from motoro.services import mcp_service
 
 from asaree.config import get_settings
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 from asaree.services.system_mcp_servers import command_for
 
 # Every bundle server's name starts with this. Names are globally unique in
@@ -191,7 +194,35 @@ def slugify(value: str, fallback: str = "bundle") -> str:
     return slug[:64].strip("-") or fallback
 
 
-def allocate_storage_dir(base: Path, slug: str) -> Path:
+def _discard_on_rollback(db: AsyncSession, directory: Path) -> None:
+    """Keep filesystem ownership aligned with the caller's transaction/savepoint."""
+    from sqlalchemy import event
+
+    session = db.sync_session
+    target = session.get_nested_transaction() or session.get_transaction() or session.begin()
+    committed, finished = False, False
+
+    def record_commit(current: Any) -> None:
+        nonlocal committed
+        if not finished and (current.get_nested_transaction() or current.get_transaction()) is target:
+            committed = True
+
+    def transaction_ended(_session: Any, ended: Any) -> None:
+        nonlocal target, committed, finished
+        if finished or ended is not target:
+            return
+        if committed and ended.parent is not None:
+            target, committed = ended.parent, False
+            return
+        if not committed:
+            shutil.rmtree(directory, ignore_errors=True)
+        finished = True
+
+    event.listen(session, 'after_commit', record_commit)
+    event.listen(session, 'after_transaction_end', transaction_ended)
+
+
+def allocate_storage_dir(base: Path, slug: str, *, db: AsyncSession | None = None) -> Path:
     """A fresh, empty directory under *base*, suffixing a taken *slug*.
 
     ``-2``, ``-3`` ... rather than reusing or replacing what's there: existing
@@ -207,6 +238,8 @@ def allocate_storage_dir(base: Path, slug: str) -> Path:
             continue
         except OSError as exc:
             raise OkfBundleError(f"Could not create storage at {candidate}: {exc}") from exc
+        if db is not None:
+            _discard_on_rollback(db, candidate)
         return candidate
     raise OkfBundleError(f"Too many folders already stored under the name {slug!r} -- delete some first.")
 
@@ -221,12 +254,7 @@ def owner_upload_root(owner_id: uuid.UUID) -> Path:
 
 
 def is_uploaded_path(path: Path | None) -> bool:
-    """Whether a bundle directory is a copy ASAREE stored.
-
-    Decides whether deleting the registration also deletes the files: storage
-    this module created has no original behind it, while a pointed-at folder
-    is the user's own and predates ASAREE entirely.
-    """
+    """Location hint for compatibility displays; never evidence of ownership."""
     if path is None:
         return False
     try:
@@ -274,7 +302,18 @@ def normalise_upload_paths(names: list[str]) -> tuple[str, list[str]]:
     return folder, relatives
 
 
-async def register_uploaded_bundle(*, owner_id: uuid.UUID, files: list[tuple[str, str]]) -> Any:
+def validate_uploaded_bundle(files: list[tuple[str, str]]) -> tuple[str, list[str]]:
+    """Apply the upload rules to a directory before registration or import."""
+    total = sum(len(text.encode('utf-8')) for _name, text in files)
+    if total > MAX_UPLOAD_BYTES:
+        raise OkfBundleError(f"That folder is larger than the {MAX_UPLOAD_BYTES // 1_000_000}MB upload limit.")
+    return normalise_upload_paths([name for name, _text in files])
+
+
+async def register_uploaded_bundle(
+    *, owner_id: uuid.UUID, files: list[tuple[str, str]], db: AsyncSession | None = None,
+    identifier: uuid.UUID | None = None, connect: bool = True,
+) -> Any:
     """Store an uploaded folder of concepts and spawn an OKF server over it.
 
     *files* is ``(webkitRelativePath, text)`` pairs. Not idempotent, unlike
@@ -282,12 +321,9 @@ async def register_uploaded_bundle(*, owner_id: uuid.UUID, files: list[tuple[str
     because whatever the first copy has since become is not what's being
     uploaded now.
     """
-    total = sum(len(text.encode("utf-8")) for _name, text in files)
-    if total > MAX_UPLOAD_BYTES:
-        raise OkfBundleError(f"That folder is larger than the {MAX_UPLOAD_BYTES // 1_000_000}MB upload limit.")
-    folder, relatives = normalise_upload_paths([name for name, _text in files])
+    folder, relatives = validate_uploaded_bundle(files)
 
-    directory = allocate_storage_dir(owner_upload_root(owner_id), slugify(folder))
+    directory = allocate_storage_dir(owner_upload_root(owner_id), slugify(folder), db=db)
     try:
         ensure_command_safe(directory)
         for relative, (_name, text) in zip(relatives, files, strict=True):
@@ -297,10 +333,11 @@ async def register_uploaded_bundle(*, owner_id: uuid.UUID, files: list[tuple[str
         return await mcp_service.register_server(
             name=server_name_for(owner_id, directory),
             transport="stdio",
-            command=command_for_bundle(directory),
+            command=command_for_bundle(directory, managed=True),
             owner_id=owner_id,
+            db=db, identifier=identifier, connect=connect,
         )
-    except Exception:
+    except BaseException:
         # The directory only exists because this call created it, so a failure
         # anywhere after mkdir leaves nothing behind -- otherwise a rejected
         # upload would burn the folder name and push the next try to "-2".
@@ -309,18 +346,12 @@ async def register_uploaded_bundle(*, owner_id: uuid.UUID, files: list[tuple[str
 
 
 async def delete_bundle(config: Any) -> None:
-    """Forget the registration, and delete the files if ASAREE stored them.
-
-    The one place the two halves of this module diverge on destruction: an
-    uploaded bundle's directory is a copy nothing else points at, so leaving it
-    would accumulate orphans no screen can reach, while a pointed-at folder is
-    the user's own and must survive being un-registered.
-    """
-    path = bundle_path_from_command(config.command)
-    directory = Path(path) if path else None
+    """Unregister without deleting external files or retained knowledge state."""
     await mcp_service.delete_server(config.id)
-    if is_uploaded_path(directory) and directory is not None and directory.is_dir():
-        shutil.rmtree(directory, ignore_errors=True)
+    # Registration removal is not proof that no publication, historical
+    # attempt or retained workspace needs this mutable knowledge state.
+    # Retain managed copies for explicit operator cleanup. External files
+    # are never owned, even when located beneath a managed upload root.
 
 
 def server_name_for(owner_id: uuid.UUID, path: Path) -> str:
@@ -336,14 +367,17 @@ def server_name_for(owner_id: uuid.UUID, path: Path) -> str:
     return f"{BUNDLE_SERVER_NAME_PREFIX}{slug}-{digest}"
 
 
-def command_for_bundle(path: Path) -> str:
+def command_for_bundle(path: Path, *, managed: bool = False) -> str:
     """The stored stdio ``command`` that serves *path*.
 
     ``shlex.quote`` handles spaces; a path carrying a shell metacharacter is
     rejected outright by :func:`validate_bundle_path` before reaching here,
     since quoting cannot save it (Motoro validates the post-split tokens).
     """
-    return f"{command_for(_BUNDLE_SERVER_MODULE)} --bundle {shlex.quote(str(path))}"
+    from asaree.services.managed_storage import reference_for
+
+    value = reference_for(path) if managed else str(path)
+    return f"{command_for(_BUNDLE_SERVER_MODULE)} --bundle {shlex.quote(value)}"
 
 
 def bundle_path_from_command(command: str | None) -> str | None:
@@ -363,7 +397,11 @@ def bundle_path_from_command(command: str | None) -> str | None:
     if "--bundle" not in parts:
         return None
     index = parts.index("--bundle")
-    return parts[index + 1] if index + 1 < len(parts) else None
+    if index + 1 >= len(parts):
+        return None
+    from asaree.services.managed_storage import resolve_reference
+
+    return str(resolve_reference(parts[index + 1]))
 
 
 def validate_bundle_path(relative: str | None) -> Path:
@@ -413,6 +451,10 @@ async def list_bundles(owner_id: uuid.UUID) -> list[Any]:
     shared to include.
     """
     servers = await mcp_service.list_servers(owner_id=owner_id)
+    from asaree.services.import_visibility import active_resources
+    servers = await active_resources(servers)
+    servers = [server for server in servers
+               if not (server.error_message or '').startswith('Import staging:')]
     return [s for s in servers if is_bundle_server(s) and s.owner_id == owner_id]
 
 

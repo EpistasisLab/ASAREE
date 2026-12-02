@@ -568,8 +568,8 @@ describe('bounded Results reads', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Previous replicate' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Previous replicate' }))
     await screen.findByRole('heading', { name: 'Replicate 10 details' })
-    expect(experimentsApi.getExecutionNeighbors).toHaveBeenCalledWith('experiment', 'slot-10',
-      { protocol_revision_id: 'v1' }, expect.any(AbortSignal))
+    await waitFor(() => expect(experimentsApi.getExecutionNeighbors).toHaveBeenCalledWith('experiment', 'slot-10',
+      { protocol_revision_id: 'v1' }, expect.any(AbortSignal)))
     fireEvent.click(screen.getByRole('button', { name: 'Back to cell' }))
     expect(list).toBeVisible()
     expect(list.scrollTop).toBe(350)

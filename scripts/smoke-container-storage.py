@@ -1,5 +1,6 @@
 """Build the real images and test Compose storage using disposable mounts only."""
 
+import copy
 import json
 import os
 import subprocess
@@ -53,7 +54,7 @@ def main() -> None:
                 source, target, *mode = mount.split(":")
                 replacements = {
                     "./data": str(work / "data"), "./backups": str(work / "backups"),
-                    "./compose.yml": str(owner), "./frontend": str(ROOT / "frontend"),
+                    "./LICENSE": str(owner), "./frontend": str(ROOT / "frontend"),
                 }
                 volumes.append(":".join([replacements.get(source, source), target, *mode]))
             service["volumes"] = volumes
@@ -167,6 +168,77 @@ def main() -> None:
                      f"assert.equal(fs.statSync('/tmp/asaree-vite').uid,{uid})"])
             finally:
                 run(["docker", "rm", "--force", container], check=False)
+
+            # Exercise a real `up` upgrade, including old root workers which
+            # write their final private file during graceful shutdown.
+            complete = definition
+            selected = ("asaree-app", "asaree-worker")
+            definition = {
+                **complete,
+                "services": {
+                    name: copy.deepcopy(complete["services"][name])
+                    for name in (*selected, "asaree-storage-init")
+                },
+            }
+            old_writer = """
+import os, pathlib, signal, sys, time
+p = pathlib.Path('/app/data/legacy-' + os.environ['SMOKE_ROLE'])
+p.write_bytes(b'root-start'); p.chmod(0o600)
+def stop(*_):
+    time.sleep(2)
+    p.write_bytes(b'root-final'); p.chmod(0o600)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+while True:
+    time.sleep(0.1)
+"""
+            for name in selected:
+                service = definition["services"][name]
+                service.update(entrypoint=["python", "-c", old_writer], command=[], depends_on={},
+                               healthcheck={"disable": True}, restart="no", stop_grace_period="10s")
+                service["environment"]["SMOKE_ROLE"] = name
+            save()
+            try:
+                compose("up", "--detach", "--no-build", *selected)
+                deadline = time.monotonic() + 30
+                while True:
+                    seeded = fixture(
+                        "import pathlib; "
+                        "assert all((pathlib.Path('/fixture/data')/('legacy-'+n)).exists() "
+                        "for n in ('asaree-app','asaree-worker'))", check=False,
+                    )
+                    if seeded.returncode == 0:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("Legacy writer fixture did not start.")
+                    time.sleep(0.5)
+                for name in selected:
+                    service = copy.deepcopy(complete["services"][name])
+                    service.update(
+                        depends_on={"asaree-storage-init": {"condition": "service_completed_successfully"}},
+                        command=["python", "-c",
+                                 "import os,pathlib,time; "
+                                 f"assert (os.getuid(),os.getgid())==({uid},{gid}); "
+                                 "p=pathlib.Path('/app/data'); "
+                                 f"assert all(f.stat().st_uid=={uid} and f.read_bytes()==b'root-final' "
+                                 "for f in p.glob('legacy-*')); "
+                                 f"(p/'ready-{name}').write_text('ready'); time.sleep(3600)"],
+                        restart="no", stop_grace_period="10s",
+                        healthcheck={
+                            "test": ["CMD", "env", "ASAREE_EXEC_ONLY=1", "asaree-entrypoint", "python", "-c",
+                                     "import pathlib; "
+                                     f"assert pathlib.Path('/app/data/ready-{name}').read_text()=='ready'"],
+                            "interval": "1s", "timeout": "3s", "retries": 10,
+                        },
+                    )
+                    definition["services"][name] = service
+                save()
+                compose("up", "--detach", "--no-build", "--wait", "--wait-timeout", "40", *selected)
+                print("Compose up upgraded the legacy root writers successfully.", flush=True)
+            finally:
+                compose("down", check=False)
+                definition = complete
+                save()
 
             # macOS-style IDs and an existing Debian group ID must also work.
             # This exercises identity handling, not Docker Desktop's VM sharing.

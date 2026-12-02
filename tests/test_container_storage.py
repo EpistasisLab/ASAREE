@@ -110,6 +110,7 @@ def test_mountinfo_decodes_spaces(monkeypatch):
     ({"ASAREE_UID": "5321", "ASAREE_GID": "5322"}, "5321:5322"),
     ({"OWNER_UID": "0", "OWNER_GID": "0"}, "1000:1000"),
     ({"HOME": "/custom/home"}, "4311:4312"),
+    ({"ASAREE_EXEC_ONLY": "1"}, "4311:4312"),
 ])
 def test_launcher_infers_identity_and_executes_command(tmp_path, overrides, expected):
     owner = tmp_path / "owner"
@@ -124,6 +125,8 @@ def test_launcher_infers_identity_and_executes_command(tmp_path, overrides, expe
         "gosu": 'printf "%s\\n" "$1"; shift; unset HOME; exec "$@"',
     }
     for name, body in commands.items():
+        if overrides.get("ASAREE_EXEC_ONLY") == "1" and name in {"mkdir", "chown", "groupmod", "usermod"}:
+            body = "exit 99"
         command = tmp_path / name
         command.write_text(f"#!/bin/sh\n{body}\n")
         command.chmod(0o755)
@@ -180,6 +183,10 @@ def test_compose_orders_storage_before_backup_and_keeps_database_separate():
     mounts = services["asaree-storage-init"]["volumes"]
     assert "./data:/app/data" in mounts and "./backups:/app/backups" in mounts
     assert not any("postgres" in mount for mount in mounts)
+    assert "./LICENSE:/run/asaree/checkout-owner:ro" in mounts
+    assert services["asaree-app"]["healthcheck"]["test"][:4] == [
+        "CMD", "env", "ASAREE_EXEC_ONLY=1", "asaree-entrypoint",
+    ]
     assert services["asaree-migrate"]["command"] == ["upgrade"]
     assert services["asaree-migrate"]["entrypoint"] == ["asaree-entrypoint", "python", "-m", "asaree.migrations"]
     assert services["motoro-migrate"]["command"][0] == "deploy"

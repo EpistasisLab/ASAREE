@@ -99,7 +99,7 @@ and the frontend.
 
 Compose automatically creates `data/` and `backups/` and prepares their ownership
 before backups and migrations. On Linux it uses the owner of the checkout's
-`compose.yml`, so files remain accessible from your host account. Existing
+public `LICENSE` file, so files remain accessible from your host account. Existing
 root-owned application files are repaired automatically; no manual `chown` or
 UID/GID configuration is needed for a normal local install or upgrade.
 

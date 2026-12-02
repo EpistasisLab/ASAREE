@@ -42,15 +42,17 @@ if [ -L "$runtime_home" ]; then
     echo 'The application home must not be a symbolic link.' >&2
     exit 1
 fi
-mkdir -p "$runtime_home"
 runtime_user=${runtime_home##*/}
-if [ "$(id -g "$runtime_user")" != "$runtime_gid" ]; then
-    groupmod --non-unique --gid "$runtime_gid" "$runtime_user"
+if [ "${ASAREE_EXEC_ONLY:-0}" != 1 ]; then
+    mkdir -p "$runtime_home"
+    if [ "$(id -g "$runtime_user")" != "$runtime_gid" ]; then
+        groupmod --non-unique --gid "$runtime_gid" "$runtime_user"
+    fi
+    if [ "$(id -u "$runtime_user")" != "$runtime_uid" ] || [ "$(id -g "$runtime_user")" != "$runtime_gid" ]; then
+        usermod --non-unique --uid "$runtime_uid" --gid "$runtime_gid" "$runtime_user"
+    fi
+    chown -h -R -P "$runtime_uid:$runtime_gid" "$runtime_home"
 fi
-if [ "$(id -u "$runtime_user")" != "$runtime_uid" ] || [ "$(id -g "$runtime_user")" != "$runtime_gid" ]; then
-    usermod --non-unique --uid "$runtime_uid" --gid "$runtime_gid" "$runtime_user"
-fi
-chown -h -R -P "$runtime_uid:$runtime_gid" "$runtime_home"
 # gosu resets HOME when resolving numeric IDs. Restore the image-local home
 # after dropping privileges, including when the inferred ID has no passwd row.
 exec gosu "$runtime_uid:$runtime_gid" /usr/bin/env \

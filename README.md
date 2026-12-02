@@ -30,7 +30,7 @@ ASAREE treats registered skills as immutable. Instructions, discovery metadata,
 and bundled files live in Motoro's existing `skills` and `skill_files` tables;
 canvases keep skill IDs. Register changed content under a new name. ASAREE's
 update and Markdown/folder replacement routes return HTTP 409, including for
-older SDKs. Motoro v0.15.1 and progressive disclosure remain unchanged.
+older SDKs. Progressive disclosure continues through Motoro's native skill handling.
 
 ASAREE's `skill_references` table retains IDs for draft canvases, experiment
 factor choices, design revisions, published experiment versions, and runs.
@@ -335,7 +335,8 @@ files. `GET /api/datasets/{id}/splits` lists history; `GET` on
 `/api/datasets/{id}/splits/{split_id}` retrieves its artifacts and provenance;
 `PUT /api/datasets/{id}/splits/{split_id}/selection` makes it current. Dataset
 responses retain the selected split's paths and metadata for compatibility.
-Publication and execution input pinning remains separate work (#68).
+Published experiment versions and execution attempts pin their dataset inputs;
+changing the current split affects future selections, not retained publications.
 
 An online downgrade restores the current split's compatibility fields and source
 path without changing files. Older split files remain on disk, but their history

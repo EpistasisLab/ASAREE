@@ -60,13 +60,13 @@ import {
 import '@xyflow/react/dist/style.css'
 import { Lock, Play, Plus, Square, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { ApiError, experimentsApi, protocolsApi, packageImportsApi } from '@/api/client'
-import { ImportedExperimentSetup } from './ImportedExperimentSetup'
+import { ApiError, experimentsApi, protocolsApi } from '@/api/client'
+import { NodeResourceIssuesProvider } from './NodeResourceIssues'
 import { CONNECTOR_HANDLES } from '@/lib/coordinationStrategy'
 import { graphWithFactorBaseline, reconcileFactorBaselines, type FactorBindingDiscrepancy } from '@/lib/factorBindings'
 import { newNodeId } from '@/lib/nodeId'
 import { handoffPeers, promptReferenceScope } from '@/lib/promptReferences'
-import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, protocolGraphQueryKey, toPersistedGraph } from '@/lib/protocolGraph'
+import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, protocolGraphQueryKey, serializeProtocolGraph, toPersistedGraph } from '@/lib/protocolGraph'
 import { TERMINAL_RUN_STATUSES } from '@/lib/protocolRun'
 import { nodeDisplayNames } from '@/lib/nodeNames'
 import { raiseForTruncation, suggestedMaxIterations } from '@/lib/reasonActIterations'
@@ -413,14 +413,14 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   experimentLocked?: boolean
   protocol?: Protocol
   regenerationRequired?: boolean
+  draftBusy?: boolean
   unboundFactors?: string[]
   bindingDiscrepancies?: FactorBindingDiscrepancy[]
-}>(function ProtocolCanvas({ protocolId, experimentId, initialGraph, hasUnpublishedChanges, publishedRevision, experimentLocked = false, protocol, regenerationRequired = false, unboundFactors = [], bindingDiscrepancies = [] }, canvasHandleRef) {
+}>(function ProtocolCanvas({ protocolId, experimentId, initialGraph, hasUnpublishedChanges, publishedRevision, experimentLocked = false, protocol, regenerationRequired = false, draftBusy = false, unboundFactors = [], bindingDiscrepancies = [] }, canvasHandleRef) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>(migrateLegacyNodes(initialGraph))
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(migrateLegacyHandles(initialGraph))
   const queryClient = useQueryClient()
-  const importedSources = useQuery({ queryKey: ['package-imports', experimentId], enabled: !!experimentId,
-    queryFn: () => packageImportsApi.list(experimentId!) })
+
 
   // Mirrors the canvas's own live state into the shared query cache on
   // every change -- immediate, not debounced like autosave below, since
@@ -2052,12 +2052,12 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   // trade places on every visit, which is what made an added node blink in
   // and out ("gone, back, gone") as you navigated away and back.
   const lastSavedGraphRef = useRef(
-    JSON.stringify(toPersistedGraph(initialGraph.nodes as Node[], initialGraph.edges as Edge[])),
+    serializeProtocolGraph(toPersistedGraph(initialGraph.nodes as Node[], initialGraph.edges as Edge[])),
   )
   const saveSeqRef = useRef(0)
   const saveGraph = useCallback(
     (graph: ProtocolGraph) => {
-      lastSavedGraphRef.current = JSON.stringify(graph)
+      lastSavedGraphRef.current = serializeProtocolGraph(graph)
       const seq = ++saveSeqRef.current
       protocolsApi
         .update(protocolId, { graph })
@@ -2089,7 +2089,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   const pendingGraphRef = useRef<ProtocolGraph | null>(null)
   useEffect(() => {
     const graph = toPersistedGraph(nodes, edges)
-    if (JSON.stringify(graph) === lastSavedGraphRef.current) return
+    if (serializeProtocolGraph(graph) === lastSavedGraphRef.current) return
     pendingGraphRef.current = graph
     const timer = setTimeout(() => {
       pendingGraphRef.current = null
@@ -2308,13 +2308,10 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
 
   return (
     <ProtocolCanvasActionsProvider value={canvasActions}>
+    <NodeResourceIssuesProvider experimentId={experimentId} protocolId={protocolId} selectedNodeId={selectedNodeId} nodes={nodes}
+      onGraphChange={graph => { setNodes(migrateLegacyNodes(graph)); setEdges(migrateLegacyHandles(graph)) }}>
       <div className="flex h-full min-w-0 w-full">
         <div ref={paneRef} className="relative min-w-0 flex-1">
-          {experimentId && !experimentLocked && importedSources.data?.filter(source => source.status === 'completed').map(source =>
-            <div key={source.id} className="absolute left-3 top-3 z-20 max-h-[40%] max-w-lg overflow-auto bg-background">
-              <ImportedExperimentSetup importId={source.id} experimentId={experimentId} protocolId={protocolId}
-                onSelectNode={setSelectedNodeId} onGraphChange={graph => { setNodes(migrateLegacyNodes(graph)); setEdges(migrateLegacyHandles(graph)) }} />
-            </div>)}
           <ReactFlow
             nodes={nodesWithRunStatus}
             edges={renderedEdges}
@@ -2479,6 +2476,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
               <Plus className="size-4" />
             </Button>
             <ProtocolCanvasMenu
+              draftBusy={draftBusy}
               protocolId={protocolId}
               experimentId={experimentId}
               nodes={nodes}
@@ -3173,6 +3171,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
           onSave={(next) => editFactorMutation.mutateAsync({ oldName: editingFactor.name, next })}
         />
       )}
+    </NodeResourceIssuesProvider>
     </ProtocolCanvasActionsProvider>
   )
 })

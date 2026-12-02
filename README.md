@@ -24,6 +24,36 @@ integration. Motoro ships no HTTP layer, no auth, and no UI; ASAREE adds those,
 plus the experiment/protocol/dataset model, and depends on Motoro as a pinned
 library — in-process, not a service call.
 
+## Registered skills
+
+ASAREE treats registered skills as immutable. Instructions, discovery metadata,
+and bundled files live in Motoro's existing `skills` and `skill_files` tables;
+canvases keep skill IDs. Register changed content under a new name. ASAREE's
+update and Markdown/folder replacement routes return HTTP 409, including for
+older SDKs. Motoro v0.15.1 and progressive disclosure remain unchanged.
+
+ASAREE's `skill_references` table retains IDs for draft canvases, experiment
+factor choices, design revisions, published experiment versions, and runs.
+Deleting a referenced skill returns HTTP 409 with its retained usages. Removing
+a draft node does not release published versions or historical runs. Deletion
+also checks Motoro's retained agent configurations and agent-run snapshots;
+deleting an experiment alone does not erase those runtime records. Reference
+rows disappear with their owning records; no skill content is copied or garbage
+collected. Position and unrelated configuration saves do not resolve skill
+bundles or update reference rows.
+
+Apply ASAREE's migrations before running the application. The migration backfills
+references without changing historical definitions. After migration, run:
+
+```sh
+uv run python -m asaree.services.skill_references
+```
+
+The audit prints unavailable references and exits nonzero if any are found.
+Missing/deleted sources need explicit repair in the draft and a new publication;
+their historical content cannot be inferred. The policy governs ASAREE's own
+writes. Direct Motoro calls and database administration remain outside it.
+
 ## Releases and development
 
 For installation, reproducible research, and production deployments, use a
@@ -54,6 +84,8 @@ and replace `vX.Y.Z` below with that tag (for example, `v0.3.0`).
 git clone --branch vX.Y.Z --depth 1 https://github.com/EpistasisLab/ASAREE.git
 cd ASAREE
 cp .env.example .env
+mkdir -p data backups
+export ASAREE_UID="$(id -u)" ASAREE_GID="$(id -g)"
 docker compose up -d --build
 ```
 
@@ -67,12 +99,50 @@ git clone --branch develop https://github.com/EpistasisLab/ASAREE.git
 That brings up Postgres, Redis, both migration steps, the API, the run worker,
 and the frontend.
 
+Application containers run as a non-root user. On Linux, `ASAREE_UID` and
+`ASAREE_GID` must match the owner of the mounted `data/` and `backups/` folders;
+the commands above use your host account. Set these values in the Compose
+environment file for subsequent builds, or export them again in each shell.
+They default to `1000:1000`; changing them requires rebuilding the images.
+Production installations should use a dedicated non-root service account and
+prepare mounted storage with that account's numeric UID/GID. Do not use UID or
+GID zero. External knowledge mounts and any overridden storage roots must also
+be accessible to the configured account.
+
+For an existing installation with root-owned files, stop the stack, back up the
+storage, and repair ownership once before rebuilding:
+
+```bash
+docker compose down
+export ASAREE_UID="$(id -u)" ASAREE_GID="$(id -g)"
+sudo chown -R "$ASAREE_UID:$ASAREE_GID" data backups
+docker compose up -d --build
+```
+
+Use the intended service account's IDs for a production installation. Do not
+change ownership of the PostgreSQL volume. The development frontend loads Vite
+configuration without writing into `node_modules` and keeps its runtime cache
+in `/tmp/asaree-vite`, so retained root-owned dependencies can remain read-only.
+When dependencies themselves change, recreate the frontend's anonymous volume:
+`docker compose up -d --build --force-recreate --renew-anon-volumes asaree-frontend`.
+Containers never recursively change mounted storage ownership at startup.
+Private import scratch directories and backup files retain their restrictive
+permissions; matching ownership gives host tools access without widening them.
+
 **2. Check it came up.**
 
 ```bash
 docker compose ps       # the two migrate services read "Exited (0)" — that's success
 curl localhost:8000/health
 ```
+
+The API reconnects saved MCP servers before it becomes ready. Its health check
+allows a two-minute startup grace period; it reports healthy as soon as
+`/health` responds successfully. For instances with many or slow connections,
+set `ASAREE_STARTUP_GRACE_PERIOD` (for example, `300s`) in the Compose environment
+and recreate the API container. If Compose previously stopped waiting but API
+logs now show successful `/health` requests, rerun `docker compose up -d` with
+your usual Compose files to start the waiting services.
 
 **3. Register.** Open <http://localhost:5173> and create an account.
 

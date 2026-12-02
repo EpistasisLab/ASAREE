@@ -108,9 +108,9 @@ def pg_dump(url: str, destination: Path) -> None:
 def give_to_directory_owner(path: Path) -> None:
     """Hand a dump written as root to whoever owns the backups directory.
 
-    The compose service runs as root so it can always write the bind mount; a
-    fixed non-root UID broke deploys on any Linux host whose user isn't 1000.
-    The mounted directory's owner is the host user, so the dumps end up theirs.
+    Compose now runs with the configured non-root application UID/GID. Keep
+    this fallback for operators explicitly running the backup command as root:
+    the mounted directory's owner receives those dumps too.
     Docker Desktop on macOS already maps writes to the host user and may refuse
     or ignore chown on a bind mount, so a failure here is not an error.
     """

@@ -86,6 +86,61 @@ def scope(**changes):
     return ResultScope(**(values | changes))
 
 
+@pytest.mark.parametrize('mode', ['no-design', 'pinned-design', 'legacy', 'legacy-sql-null', 'invalid-design'])
+async def test_refresh_trigger_preserves_the_publications_pinned_design(results_db, mode):
+    db, selected, _, _ = results_db
+    pinned = selected.design_revision_id if mode == 'pinned-design' else None
+    publication = ProtocolRevision(protocol_id=selected.protocol_id, revision=2, graph={},
+        published_at=datetime.now(UTC), design_revision_id=pinned,
+        experiment_snapshot=None if mode.startswith('legacy') else {})
+    db.add(publication)
+    await db.flush()
+    if mode == 'legacy-sql-null':
+        await db.execute(text('UPDATE protocol_revisions SET experiment_snapshot=NULL WHERE id=:id'),
+                         {'id': publication.id})
+    await db.execute(text('SELECT asaree_dirty_results(:p, :v, :d)'), {
+        'p': selected.protocol_id, 'v': publication.id,
+        'd': selected.design_revision_id if mode == 'invalid-design' else None})
+    rows = list((await db.scalars(select(ResultRefresh).where(
+        ResultRefresh.protocol_revision_id == publication.id))).all())
+    if mode == 'invalid-design':
+        assert not rows
+    else:
+        expected = selected.design_revision_id if mode.startswith('legacy') else pinned
+        assert len(rows) == 1 and rows[0].design_revision_id == expected
+        resolved = await resolve_result_scope(db, experiment_id=selected.experiment_id,
+            protocol_revision_id=publication.id, design_revision_id=rows[0].design_revision_id)
+        assert resolved.key == rows[0].scope_key
+
+
+async def test_refresh_scope_migration_requeues_invalid_work_without_changing_publications(results_db):
+    from importlib import import_module
+
+    db, selected, _, _ = results_db
+    publication = ProtocolRevision(protocol_id=selected.protocol_id, revision=2, graph={},
+        published_at=datetime.now(UTC), design_revision_id=None, experiment_snapshot={})
+    db.add(publication)
+    await db.flush()
+    invalid_key = f'{selected.protocol_id}:{publication.id}:{selected.design_revision_id}'
+    db.add(ResultRefresh(scope_key=invalid_key, protocol_id=selected.protocol_id,
+        protocol_revision_id=publication.id, design_revision_id=selected.design_revision_id,
+        summary={'stale': True}, error='Summary refresh failed; retrying in the background.'))
+    await db.flush()
+    migration = import_module('asaree.migrations.versions.f23b45c67d89_scope_result_refresh_designs')
+
+    def migrate(connection):
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+
+    await (await db.connection()).run_sync(migrate)
+    assert await db.scalar(select(ResultRefresh.scope_key).where(ResultRefresh.scope_key == invalid_key)) is None
+    canonical = await db.get(ResultRefresh, f'{selected.protocol_id}:{publication.id}:none')
+    assert canonical is not None and canonical.processed_generation == 0
+    await db.refresh(publication)
+    assert publication.design_revision_id is None and publication.experiment_snapshot == {}
+    assert await db.get(ResultRefresh, selected.key) is not None
+
+
 @pytest.mark.parametrize("row_mode", [False, True])
 async def test_overview_metric_totals_span_cells_and_preserve_zero_and_missing(row_mode):
     from types import SimpleNamespace

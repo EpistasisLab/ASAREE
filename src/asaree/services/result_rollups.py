@@ -16,6 +16,7 @@ from asaree.models.factorial_replicate_result import FactorialReplicateResult
 from asaree.models.protocol import Protocol
 from asaree.models.protocol_run import ProtocolRun
 from asaree.models.result_read_model import ResultCellMetric, ResultCellRollup, ResultRefresh
+from asaree.services.experiment_run_results import RunResultsProjectionError
 from asaree.services.indexed_row_source import read_indexed_row_source
 from asaree.services.metrics import normalize_metrics
 from asaree.services.result_reads import (
@@ -452,14 +453,25 @@ async def refresh_result_summaries(_ctx: dict[str, Any]) -> None:
                 )
                 if experiment_id is None:
                     continue
-                scope = await resolve_result_scope(
-                    db,
-                    experiment_id=experiment_id,
-                    protocol_id=refresh.protocol_id,
-                    protocol_revision_id=refresh.protocol_revision_id,
-                    design_revision_id=refresh.design_revision_id,
-                    use_current_publication=False,
-                )
+                try:
+                    scope = await resolve_result_scope(
+                        db,
+                        experiment_id=experiment_id,
+                        protocol_id=refresh.protocol_id,
+                        protocol_revision_id=refresh.protocol_revision_id,
+                        design_revision_id=refresh.design_revision_id,
+                        use_current_publication=False,
+                    )
+                except RunResultsProjectionError as exc:
+                    if str(exc) != 'design_does_not_belong_to_experiment_version':
+                        raise
+                    # An old trigger could queue a draft design for a publication
+                    # with no design. Discard only this derived, invalid generation;
+                    # never relax the reader's publication boundary or delete runs.
+                    await db.execute(delete(ResultRefresh).where(
+                        ResultRefresh.scope_key == key, ResultRefresh.generation == refresh.generation))
+                    logger.warning('result_summary_obsolete_scope_discarded', extra={'scope_key': key})
+                    continue
                 if scope.key != key:
                     await db.execute(
                         update(ResultRefresh)

@@ -5,12 +5,17 @@ import asyncio
 import hashlib
 import itertools
 import uuid
+import zipfile
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from pathlib import PurePosixPath
+from typing import Any, Literal
+from urllib.parse import quote
 
 import jwt
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from motoro.models.database import system_session
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -18,9 +23,18 @@ from sqlalchemy.dialects.postgresql import insert
 from asaree.config import get_settings
 from asaree.deps import CurrentUser, DbSession
 from asaree.models.package_import import ImportedIdentity, PackageImport
+from asaree.services import (
+    okf_bundles,
+    okf_documents,
+    package_conflicts,
+    package_persona_comparison,
+    package_resource_comparison,
+    package_source,
+    personas,
+)
 from asaree.services import package_imports as imports
-from asaree.services.package_reconstruction import validate_local_dependencies
-from asaree.services.package_validation import member_path, records
+from asaree.services.experiment_packages import authorize_knowledge_export
+from asaree.services.package_validation import member_path
 
 router = APIRouter(prefix='/experiment-package-imports', tags=['experiment-packages'])
 
@@ -29,11 +43,53 @@ class Create(BaseModel):
     request_key: str = Field(min_length=1, max_length=100)
 
 
+class ResourceChoice(BaseModel):
+    kind: Literal['dataset', 'skill', 'persona', 'knowledge', 'mcp']
+    source_id: str = Field(min_length=1, max_length=255)
+    action: Literal['reuse', 'rename']
+    destination_id: uuid.UUID | None = None
+    fingerprint: str | None = None
+    name: str | None = Field(default=None, max_length=255)
+
+
+class ResourceChoices(BaseModel):
+    choices: list[ResourceChoice] = Field(min_length=1, max_length=100000)
+
+
+async def proposed_name_errors(db: DbSession, job: PackageImport, command: ResourceChoices) -> dict[str, str]:
+    pending = {item['key']: item for item in job.preflight.get('conflicts', [])}
+    requested = set()
+    for choice in command.choices:
+        key = f'{choice.kind}:{choice.source_id}'
+        if key not in pending or key in requested:
+            raise HTTPException(422, 'Choose each pending resource once.')
+        requested.add(key)
+    if not any(choice.action == 'rename' for choice in command.choices):
+        return {}
+    choices = await package_conflicts.load_choices(db, job)
+    choices.update({f'{choice.kind}:{choice.source_id}': {'action': choice.action, 'name': (choice.name or '').strip()}
+                    for choice in command.choices})
+    sources = {}
+    for record in job.preflight.get('resource_names', []):
+        resource = package_conflicts.Resource(record['kind'], record['source_id'], record['name'],
+                                              {'knowledge_kind': record.get('knowledge_kind')})
+        sources[resource.key] = resource
+    for key, record in pending.items():
+        sources.setdefault(key, package_conflicts.Resource(record['kind'], record['source_id'], record['name'],
+                                                           record.get('resource') or {}))
+    async with AsyncExitStack() as stack:
+        resources = db
+        if any(choice.action == 'rename' and choice.kind in {'skill', 'knowledge', 'mcp'}
+               for choice in command.choices):
+            resources = await stack.enter_async_context(system_session(reason='validate owned import resource names'))
+        return await package_conflicts.rename_errors(db, resources, job, list(sources.values()), choices, requested)
+
+
 def payload(job: PackageImport) -> dict[str, Any]:
     result = {key: getattr(job, key) for key in (
         'id', 'status', 'sha256', 'preflight', 'progress', 'error', 'experiment_id',
         'expires_at', 'configured_at', 'created_at')}
-    if job.preflight and job.status in {'awaiting_confirmation', 'completed'}:
+    if job.preflight and job.status == 'completed':
         token = jwt.encode({'type': 'package_import_source', 'job': str(job.id), 'sub': str(job.owner_id),
                             'exp': datetime.now(UTC) + timedelta(minutes=5)},
                            get_settings().auth_secret_key, algorithm='HS256')
@@ -83,6 +139,84 @@ async def get(identifier: uuid.UUID, db: DbSession, user: CurrentUser) -> dict[s
     return payload(await owned(db, identifier, user.id))
 
 
+async def reviewed_candidate(identifier: uuid.UUID, kind: str, source_id: str, candidate_id: uuid.UUID,
+                             fingerprint: str, db: DbSession, user: CurrentUser
+                             ) -> tuple[PackageImport, dict[str, Any]]:
+    job = await owned(db, identifier, user.id)
+    if job.status != 'review_required' or job.expires_at <= datetime.now(UTC):
+        raise HTTPException(409, 'This import is no longer awaiting resource review.')
+    conflict = next((item for item in job.preflight.get('conflicts', [])
+                     if item['kind'] == kind and item['source_id'] == source_id), None)
+    candidate = next((item for item in (conflict or {}).get('candidates', [])
+                      if item['id'] == str(candidate_id)), None)
+    if candidate is None:
+        raise HTTPException(404, 'Resource comparison not found in this import review.')
+    assert conflict is not None
+    if candidate['fingerprint'] != fingerprint:
+        raise HTTPException(409, 'This resource review changed. Review the import again before choosing.')
+    return job, conflict
+
+
+@router.get('/{identifier}/resource-comparison')
+async def compare_resource(identifier: uuid.UUID, kind: Literal['skill', 'knowledge', 'dataset', 'mcp'],
+                           source_id: str, candidate_id: uuid.UUID, fingerprint: str, db: DbSession,
+                           user: CurrentUser, path: str | None = None) -> JSONResponse:
+    job, conflict = await reviewed_candidate(identifier, kind, source_id, candidate_id, fingerprint, db, user)
+    data = conflict.get('resource')
+    if not isinstance(data, dict):
+        raise HTTPException(409, 'Start a new import to compare this resource.')
+    resource = package_conflicts.Resource(kind, source_id, conflict['name'], data)
+    try:
+        async with AsyncExitStack() as stack:
+            resources = db
+            if kind in {'skill', 'knowledge', 'mcp'}:
+                resources = await stack.enter_async_context(system_session(
+                    reason='compare owned import resources without registration'))
+            rows = await package_conflicts.candidates(db, resources, job, resource, resource.name,
+                                                      identifier=candidate_id)
+            if not rows:
+                raise HTTPException(404, 'The existing resource is no longer available.')
+            row = rows[0]
+            if kind == 'knowledge':
+                document = resource.data.get('knowledge_kind') == 'document'
+                location = package_conflicts.knowledge_directory(resource.data.get('knowledge_kind'), row)
+                managed = okf_documents.owner_root(user.id) if document else okf_bundles.owner_upload_root(user.id)
+                await authorize_knowledge_export(resources, location, user.id,
+                    external=not location.is_relative_to(managed.resolve()))
+            signature = await asyncio.to_thread(package_conflicts.existing_signature, resource, row)
+            if package_conflicts.resource_fingerprint(row, signature) != fingerprint:
+                raise HTTPException(409, 'This resource changed since review. Review the import again before choosing.')
+            result = await asyncio.to_thread(package_resource_comparison.build,
+                job, resource, row, signature, imports.limits(), path)
+    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
+        raise HTTPException(409, 'Comparison unavailable. Review the resource and packaged files again.') from exc
+    return JSONResponse(result, headers={'Cache-Control': 'private, no-store'})
+
+
+@router.get('/{identifier}/persona-comparison')
+async def compare_persona(identifier: uuid.UUID, source_id: str, candidate_id: uuid.UUID, fingerprint: str,
+                          db: DbSession, user: CurrentUser) -> JSONResponse:
+    job, conflict = await reviewed_candidate(identifier, 'persona', source_id, candidate_id, fingerprint, db, user)
+    row = await personas.get_persona(db, candidate_id, owner_id=user.id)
+    if row is None:
+        raise HTTPException(404, 'The existing persona is no longer available.')
+    resource = package_conflicts.Resource('persona', source_id, conflict['name'], {})
+    existing = package_conflicts.existing_signature(resource, row)
+    if package_conflicts.resource_fingerprint(row, existing) != fingerprint:
+        raise HTTPException(409, 'This persona changed since review. Review the import again before choosing.')
+    try:
+        source = await asyncio.to_thread(package_source.document, job.id,
+            f'resources/personas/{source_id}.json', imports.limits())
+        incoming = package_conflicts.persona_signature(source['config'])
+        if not isinstance(incoming['prompt'], str):
+            raise ValueError('Invalid persona prompt')
+    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
+        raise HTTPException(409, 'The incoming persona source is unavailable. Start a new import to compare.') from exc
+    result = await asyncio.to_thread(package_persona_comparison.comparison,
+        {'name': row.name, **existing}, {'name': conflict['name'], **incoming})
+    return JSONResponse(result, headers={'Cache-Control': 'private, no-store'})
+
+
 @router.put('/{identifier}/upload', status_code=202)
 async def upload(identifier: uuid.UUID, request: Request, db: DbSession, user: CurrentUser) -> dict[str, Any]:
     job = await owned(db, identifier, user.id)
@@ -91,9 +225,9 @@ async def upload(identifier: uuid.UUID, request: Request, db: DbSession, user: C
         raise HTTPException(409, 'An upload or import is already processing this request')
     if job.status not in {'uploading', 'failed'} or job.preflight:
         raise HTTPException(409, 'Use retry for an inspected upload or create a distinct import request')
-    root = imports.directory(identifier)
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = root / 'archive.part'
+    archive = imports.archive_path(identifier)
+    archive.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = archive.with_suffix('.part')
     size, digest = 0, hashlib.sha256()
     try:
         with temporary.open('wb') as output:
@@ -104,7 +238,7 @@ async def upload(identifier: uuid.UUID, request: Request, db: DbSession, user: C
                     raise HTTPException(413, 'Compressed package exceeds configured upload limit')
                 await asyncio.to_thread(output.write, block)
                 digest.update(block)
-        temporary.replace(root / 'archive.tar.gz')
+        temporary.replace(archive)
         job = await owned(db, identifier, user.id, lock=True)
         if job.status == 'cancelled':
             raise HTTPException(409, 'Import cancelled')
@@ -114,18 +248,6 @@ async def upload(identifier: uuid.UUID, request: Request, db: DbSession, user: C
         return payload(job)
     finally:
         temporary.unlink(missing_ok=True)
-
-
-@router.post('/{identifier}/confirm', status_code=202)
-async def confirm(identifier: uuid.UUID, db: DbSession, user: CurrentUser) -> dict[str, Any]:
-    job = await owned(db, identifier, user.id, lock=True)
-    if job.status == 'awaiting_confirmation':
-        job.status = 'queued'
-        job.progress = {'phase': 'confirmed'}
-    elif job.status not in {'queued', 'activating', 'completed'}:
-        raise HTTPException(409, 'Inspect a valid preflight before confirmation')
-    await db.commit()
-    return payload(job)
 
 
 @router.post('/{identifier}/cancel')
@@ -142,14 +264,73 @@ async def retry(identifier: uuid.UUID, db: DbSession, user: CurrentUser) -> dict
     job = await owned(db, identifier, user.id, lock=True)
     if job.status != 'failed' or job.expires_at <= datetime.now(UTC):
         raise HTTPException(409, 'Only an unexpired failed import can be retried')
-    if not (imports.directory(identifier) / 'archive.tar.gz').is_file():
+    if not imports.archive_path(identifier).is_file():
         raise HTTPException(409, 'Upload archive bytes first')
-    # A confirmed failure returns to preflight: user sees the same requirements
-    # again. Durable deterministic IDs prevent duplicates after interruption.
+    # Durable deterministic identities prevent duplicates after interruption.
     job.status, job.error = 'validating', None
     job.generation += 1
     await db.commit()
     return payload(job)
+
+
+@router.post('/{identifier}/resolutions', status_code=202)
+async def resolve_resources(identifier: uuid.UUID, command: ResourceChoices,
+                            db: DbSession, user: CurrentUser) -> dict[str, Any]:
+    job = await owned(db, identifier, user.id, lock=True)
+    if job.status != 'review_required' or job.expires_at <= datetime.now(UTC):
+        raise HTTPException(409, 'Only an unexpired import awaiting review can be resolved.')
+    conflicts = {item['key']: item for item in job.preflight.get('conflicts', [])}
+    seen = set()
+    # Validate the complete request before changing any durable choices.
+    selected = []
+    for choice in command.choices:
+        key = f'{choice.kind}:{choice.source_id}'
+        if key in seen or key not in conflicts:
+            raise HTTPException(422, 'Choose each pending resource once.')
+        seen.add(key)
+        if choice.action == 'reuse':
+            candidate = next((candidate for candidate in conflicts[key]['candidates']
+                if candidate['id'] == str(choice.destination_id)), None)
+            if candidate is None or candidate['reuse_reason']:
+                raise HTTPException(422, 'Choose an available, compatible existing resource.')
+            if candidate['fingerprint'] != choice.fingerprint:
+                raise HTTPException(409, 'The resource review changed. Refresh and choose again.')
+            local_id = uuid.UUID(candidate['id'])
+            provenance = {'action': 'reuse', 'destination_id': str(local_id),
+                          'fingerprint': candidate['fingerprint']}
+        else:
+            name = (choice.name or '').strip()
+            if not name:
+                raise HTTPException(422, 'Enter a new resource name.')
+            kind = 'mcp' if choice.kind == 'knowledge' else choice.kind
+            local_id = uuid.uuid5(job.id, f'{kind}:{choice.source_id}')
+            provenance = {'action': 'rename', 'name': name}
+        selected.append((key, local_id, provenance))
+    errors = await proposed_name_errors(db, job, command)
+    if errors:
+        raise HTTPException(422, {'message': 'Some resource names are unavailable. Choose new names before importing.',
+                                  'errors': errors})
+    for key, local_id, provenance in selected:
+        row = await db.get(ImportedIdentity, (job.id, 'resource_choice', key))
+        if row is None:
+            db.add(ImportedIdentity(import_id=job.id, kind='resource_choice', source_id=key,
+                                   local_id=local_id, provenance=provenance))
+        else:
+            row.local_id, row.provenance = local_id, provenance
+    job.status, job.error = 'validating', None
+    job.progress = {'phase': 'validating_choices'}
+    job.generation += 1
+    await db.commit()
+    return payload(job)
+
+
+@router.post('/{identifier}/validate-resource-names')
+async def validate_resource_names(identifier: uuid.UUID, command: ResourceChoices,
+                                   db: DbSession, user: CurrentUser) -> dict[str, Any]:
+    job = await owned(db, identifier, user.id)
+    if job.status != 'review_required' or job.expires_at <= datetime.now(UTC):
+        raise HTTPException(409, 'Only an unexpired import awaiting review can be checked.')
+    return {'errors': await proposed_name_errors(db, job, command)}
 
 
 @router.get('/{identifier}/files')
@@ -158,8 +339,8 @@ async def files(identifier: uuid.UUID, db: DbSession, user: CurrentUser,
     job = await owned(db, identifier, user.id)
     if not job.preflight or job.status in {'expired', 'cancelled'}:
         raise HTTPException(409, 'Source evidence unavailable')
-    index = imports.directory(identifier) / 'payload/files.jsonl'
-    items = list(itertools.islice(records(index, imports.limits()), offset, offset + limit + 1))
+    items = list(itertools.islice(package_source.records(identifier, 'files.jsonl', imports.limits()),
+                                offset, offset + limit + 1))
     return {'items': items[:limit], 'next_offset': offset + limit if len(items) > limit else None}
 
 
@@ -174,28 +355,37 @@ async def identities(identifier: uuid.UUID, db: DbSession, user: CurrentUser,
              'provenance': row.provenance} for row in rows]
 
 
-@router.get('/{identifier}/source', response_class=FileResponse)
-async def source(identifier: uuid.UUID, db: DbSession, user: CurrentUser, path: str | None = None) -> FileResponse:
+@router.get('/{identifier}/source', response_class=FileResponse, response_model=None)
+async def source(identifier: uuid.UUID, db: DbSession, user: CurrentUser,
+                 path: str | None = None) -> FileResponse | StreamingResponse:
     job = await owned(db, identifier, user.id)
     return source_response(job, path)
 
 
-def source_response(job: PackageImport, path: str | None) -> FileResponse:
+def source_response(job: PackageImport, path: str | None) -> FileResponse | StreamingResponse:
     if not job.preflight or job.status in {'expired', 'cancelled'}:
         raise HTTPException(409, 'Source evidence unavailable')
-    root = imports.directory(job.id)
-    try:
-        target = root / 'payload' / member_path(path) if path else root / 'archive.tar.gz'
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    target = imports.archive_path(job.id)
     if not target.is_file():
         raise HTTPException(404, 'Source file unavailable')
-    return FileResponse(target, media_type='application/octet-stream', filename=target.name,
-                        headers={'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+    headers = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'}
+    try:
+        if path:
+            name = member_path(path)
+            with zipfile.ZipFile(target) as archive:
+                if name not in archive.namelist():
+                    raise HTTPException(404, 'Source file unavailable')
+            headers['Content-Disposition'] = "attachment; filename*=utf-8''" + quote(PurePosixPath(name).name, safe='')
+            return StreamingResponse(package_source.chunks(job.id, name),
+                media_type='application/octet-stream', headers=headers)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return FileResponse(target, filename='experiment-package.zip', media_type='application/zip', headers=headers)
 
 
-@router.get('/{identifier}/download', response_class=FileResponse)
-async def download(identifier: uuid.UUID, token: str, db: DbSession, path: str | None = None) -> FileResponse:
+@router.get('/{identifier}/download', response_class=FileResponse, response_model=None)
+async def download(identifier: uuid.UUID, token: str, db: DbSession,
+                   path: str | None = None) -> FileResponse | StreamingResponse:
     try:
         claims = jwt.decode(token, get_settings().auth_secret_key, algorithms=['HS256'])
         if claims.get('type') != 'package_import_source' or claims.get('job') != str(identifier):
@@ -204,11 +394,6 @@ async def download(identifier: uuid.UUID, token: str, db: DbSession, path: str |
     except (jwt.InvalidTokenError, ValueError, KeyError) as exc:
         raise HTTPException(403, 'Source download link expired or invalid') from exc
     return source_response(await owned(db, identifier, owner_id), path)
-
-
-class Configuration(BaseModel):
-    connections_configured: bool
-    dependencies_resolved: bool
 
 
 @router.get('/{identifier}/readiness')
@@ -241,19 +426,3 @@ async def select_destination(identifier: uuid.UUID, command: ConnectionSelection
         raise HTTPException(422, 'Choose an authorized compatible destination connection.') from exc
     await db.commit()
     return await setup_options(db, job)
-
-
-@router.post('/{identifier}/configuration')
-async def configuration(
-    identifier: uuid.UUID, command: Configuration, db: DbSession, user: CurrentUser,
-) -> dict[str, Any]:
-    job = await owned(db, identifier, user.id, lock=True)
-    if job.status != 'completed' or not command.connections_configured or not command.dependencies_resolved:
-        raise HTTPException(409, 'Configure the editable draft and resolve dependencies before acknowledging')
-    try:
-        await validate_local_dependencies(db, job)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    job.configured_at = datetime.now(UTC)
-    await db.commit()
-    return payload(job)

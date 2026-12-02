@@ -28,8 +28,9 @@ from asaree.services.llm_model_discovery import discover_models
 from asaree.services.provider_config import make_provider_config, provider_config
 from asaree.services.user_llm_settings import encrypt
 
-MOTORO_VERSION = "0.15.2.dev2+g1d75d9c03"
-MOTORO_COMMIT = "1d75d9c036ebc35217901d8945b69b4841d17798"
+MOTORO_VERSION = "0.16.0"
+MOTORO_TAG = "v0.16.0"
+MOTORO_COMMIT = "07d3849f6e6f3fd80590629ca3ca249415a3a27a"
 PROVIDERS = ["anthropic", "openai", "azure_foundry", "openrouter", "local"]
 OWNER = uuid.UUID("11111111-1111-1111-1111-111111111111")
 SECRET = "provider-secret-for-tests"
@@ -628,7 +629,7 @@ def test_exact_installed_revision_and_standalone_consumer(tmp_path):
     origin = json.loads(distribution.read_text("direct_url.json"))
     assert distribution.version == MOTORO_VERSION
     assert origin["vcs_info"]["commit_id"] == MOTORO_COMMIT
-    assert origin["vcs_info"]["requested_revision"] == MOTORO_COMMIT
+    assert origin["vcs_info"]["requested_revision"] == MOTORO_TAG
     assert "dir_info" not in origin
     assert Path(distribution.locate_file("motoro/services/providers.py")).is_file()
     consumer = """

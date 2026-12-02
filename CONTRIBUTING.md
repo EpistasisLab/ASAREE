@@ -231,8 +231,13 @@ The full backend mypy step is currently warn-only while its existing backlog is
 resolved; oxlint warnings also do not fail frontend CI. Report warnings separately
 from passing required checks.
 
-At workflow setup, this repository has only the CI workflow and no GitHub
-deployment environments or webhooks. CI does not deploy, create release tags, or
-publish artifacts. Inspect triggers again before future workflow or default-branch
-changes. Local Docker Compose commands explicitly build/start services and run
-migrations; they are not part of branch promotion.
+The CI workflow validates application changes. The container-storage workflow
+builds the real images and verifies automatic ownership preparation and non-root
+application startup against disposable storage for container-related PR changes;
+it can also be run manually. Its path filter applies only to this additional
+check, not the required backend/frontend checks above.
+
+These workflows do not deploy, create release tags, or publish artifacts. Inspect
+triggers again before future workflow or default-branch changes. Local Docker
+Compose commands explicitly build/start services and run migrations; they are
+not part of branch promotion.

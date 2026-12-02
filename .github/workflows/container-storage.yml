@@ -1,0 +1,39 @@
+name: Container storage smoke tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - frontend/Dockerfile
+      - compose.yml
+      - scripts/container-entrypoint.sh
+      - scripts/prepare-container-storage.py
+      - scripts/smoke-container-storage.py
+      - .github/workflows/container-storage.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-storage-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Build images and verify storage
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Compose fixture dependency
+        run: python -m pip install PyYAML==6.0.3
+      - name: Build and test real images against disposable storage
+        run: python scripts/smoke-container-storage.py

@@ -22,7 +22,7 @@ WORKDIR /app
 # postgresql-client: pg_dump/pg_restore for the pre-migration backup step
 # (asaree/migrations/backup.py). Debian's client is newer than the pg16 server,
 # which pg_dump supports; restore with this same image's pg_restore.
-RUN apt-get update && apt-get install -y --no-install-recommends git postgresql-client \
+RUN apt-get update && apt-get install -y --no-install-recommends git gosu postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir uv
 
@@ -82,6 +82,9 @@ COPY src/ ./src/
 # `docker exec asaree-app python scripts/<name>.py ...`, not imported by the
 # app itself, but still needs to actually be in the image to be runnable.
 COPY scripts/ ./scripts/
+COPY scripts/container-entrypoint.sh /usr/local/bin/asaree-entrypoint
+COPY scripts/prepare-container-storage.py /usr/local/lib/asaree/prepare-storage.py
+RUN chmod 755 /usr/local/bin/asaree-entrypoint
 
 # Fast: every dependency is already installed above from cache; this just
 # links the local `asaree` package itself (editable install -- reads src/
@@ -126,13 +129,10 @@ RUN --mount=type=bind,from=gitdir,target=/app/.git,readwrite \
 
 ENV PATH="/app/.venv/bin:$PATH"
 
-# All file-writing services use the same unprivileged identity. Linux bind
-# mounts use numeric ownership, so Compose can build with the operator's IDs.
-ARG ASAREE_UID=1000
-ARG ASAREE_GID=1000
-RUN test "$ASAREE_UID" -gt 0 && test "$ASAREE_GID" -gt 0 \
-    && groupadd --gid "$ASAREE_GID" asaree \
-    && useradd --uid "$ASAREE_UID" --gid asaree --create-home --no-log-init asaree \
+# Direct image use defaults to a non-root account. Compose's bootstrap infers
+# the host identity at runtime, then execs every application command non-root.
+RUN groupadd --gid 1000 asaree \
+    && useradd --uid 1000 --gid asaree --create-home --no-log-init asaree \
     && install -d -o asaree -g asaree /app/data /app/backups
 
 # Code and dependencies stay immutable at runtime, including dev source mounts.
@@ -140,6 +140,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/home/asaree \
     UV_CACHE_DIR=/home/asaree/.cache/uv
 USER asaree:asaree
+ENTRYPOINT ["asaree-entrypoint"]
 
 EXPOSE 8000
 

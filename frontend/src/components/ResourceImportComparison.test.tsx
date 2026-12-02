@@ -28,6 +28,7 @@ const summary: ResourceImportComparison = {
 }
 
 function show(resource = conflict) {
+  vi.spyOn(packageImportsApi, 'validateResourceNames').mockResolvedValue({ errors: {} })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><ImportResourceConflicts importId="import" conflicts={[resource]}
     busy={false} error={null} onContinue={vi.fn()} /></QueryClientProvider>)

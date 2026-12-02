@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { CheckCircle2 } from 'lucide-react'
+import { packageImportsApi } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { ImportResourceCandidate, ImportResourceChoice, ImportResourceConflict } from '@/types/packageImports'
@@ -17,9 +18,36 @@ export function ImportResourceConflicts({ importId, conflicts, busy, error, onCo
 }) {
   const [choices, setChoices] = useState<Record<string, ImportResourceChoice>>({})
   const [comparison, setComparison] = useState<{ conflict: ImportResourceConflict; candidate: ImportResourceCandidate } | null>(null)
+  const fieldId = useId()
+  const [nameRetry, setNameRetry] = useState(0)
+  const [nameCheck, setNameCheck] = useState<{ key: string; errors: Record<string, string>; failure?: string }>()
+  const checkKey = JSON.stringify({ choices, error, nameRetry })
+  const needsCheck = !!importId && Object.values(choices).some(choice => choice.action === 'rename' && !!choice.name?.trim())
+  const checkingNames = needsCheck && nameCheck?.key !== checkKey
+  const nameErrors = nameCheck?.key === checkKey ? nameCheck.errors : {}
+  const checkFailure = nameCheck?.key === checkKey ? nameCheck.failure : undefined
+  function choose(key: string, choice: ImportResourceChoice) {
+    setChoices(current => ({ ...current, [key]: choice }))
+    setNameCheck(undefined)
+  }
+  useEffect(() => {
+    if (!importId || !needsCheck || busy) return
+    const controller = new AbortController()
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void packageImportsApi.validateResourceNames(importId, Object.values(choices), controller.signal)
+        .then(result => { if (!cancelled) setNameCheck({ key: checkKey, errors: result.errors }) })
+        .catch(failure => {
+          if (!cancelled) setNameCheck({ key: checkKey, errors: {},
+            failure: failure instanceof Error ? failure.message : 'Could not check name availability.' })
+        })
+    }, 350)
+    return () => { cancelled = true; controller.abort(); clearTimeout(timer) }
+  }, [importId, needsCheck, checkKey, choices, busy])
   const ready = conflicts.every(conflict => {
     const choice = choices[conflict.key]
-    return choice?.action === 'reuse' || (choice?.action === 'rename' && !!choice.name?.trim())
+    return choice?.action === 'reuse' || (choice?.action === 'rename' && !!choice.name?.trim()
+      && !checkingNames && !checkFailure && !nameErrors[conflict.key])
   })
   return <section aria-label="Resolve duplicate resources" className="space-y-3">
     <p className="text-sm text-muted-foreground">Choose an existing resource or give the incoming resource a new name. Existing resources will be kept.</p>
@@ -45,9 +73,9 @@ export function ImportResourceConflicts({ importId, conflicts, busy, error, onCo
             <label className="flex items-start gap-2 text-sm">
               <input type="radio" name={conflict.key} disabled={!!candidate.reuse_reason}
                 checked={choice?.action === 'reuse' && choice.destination_id === candidate.id}
-                onChange={() => setChoices(current => ({ ...current, [conflict.key]: {
+                onChange={() => choose(conflict.key, {
                   ...base, action: 'reuse', destination_id: candidate.id, fingerprint: candidate.fingerprint,
-                } }))} />
+                })} />
               <span>Use existing “{candidate.name}”{conflict.candidates.length > 1 && <span className="ml-1 font-mono text-xs">({candidate.id.slice(0, 8)})</span>}</span>
             </label>
             <p className={`ml-5 flex items-center gap-1 text-xs ${candidate.contents_match === true && !candidate.reuse_reason && conflict.kind !== 'mcp' ? 'text-chart-3' : 'text-muted-foreground'}`}>
@@ -69,19 +97,27 @@ export function ImportResourceConflicts({ importId, conflicts, busy, error, onCo
           <div className="space-y-2">
             <label className="flex items-center gap-2 text-sm">
               <input type="radio" name={conflict.key} checked={choice?.action === 'rename'}
-                onChange={() => setChoices(current => ({ ...current, [conflict.key]: {
+                onChange={() => choose(conflict.key, {
                   ...base, action: 'rename', name: conflict.proposed_name === conflict.name ? '' : conflict.proposed_name,
-                } }))} />
+                })} />
               Import with a new name
             </label>
-            {choice?.action === 'rename' && <Input aria-label={`New name for ${conflict.name}`} value={choice.name ?? ''}
+            {choice?.action === 'rename' && <><Input aria-label={`New name for ${conflict.name}`} value={choice.name ?? ''}
               maxLength={conflict.kind === 'skill' ? 64 : 255} disabled={busy}
-              onChange={event => setChoices(current => ({ ...current, [conflict.key]: { ...choice, name: event.target.value } }))} />}
+              aria-invalid={!!nameErrors[conflict.key]} aria-describedby={`${fieldId}-${conflict.key}`}
+              onChange={event => choose(conflict.key, { ...choice, name: event.target.value })} />
+              <p id={`${fieldId}-${conflict.key}`} role={nameErrors[conflict.key] ? 'alert' : undefined}
+                className={`text-xs ${nameErrors[conflict.key] ? 'text-destructive' : 'text-muted-foreground'}`}>
+                {nameErrors[conflict.key] || (checkingNames ? 'Checking name availability…'
+                  : needsCheck && !checkFailure && nameCheck?.key === checkKey && choice.name?.trim() ? 'Name is available.' : '')}
+              </p></>}
           </div>
         </fieldset>
       })}
     </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {checkFailure && <div><p role="alert" className="text-sm text-destructive">Could not check names: {checkFailure}</p>
+      <Button variant="outline" disabled={busy} onClick={() => setNameRetry(value => value + 1)}>Retry name check</Button></div>}
     <Button disabled={busy || !ready} onClick={() => onContinue(conflicts.map(conflict => choices[conflict.key]))}>
       {busy ? 'Checking choices…' : 'Continue import'}
     </Button>

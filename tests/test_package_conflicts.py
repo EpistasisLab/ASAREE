@@ -2,6 +2,7 @@
 import hashlib
 import json
 import uuid
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
@@ -282,3 +283,26 @@ async def test_bundle_new_name_cannot_change_asset_paths(registration, monkeypat
     with pytest.raises(RegistrationBatchError, match='single folder name'):
         await importer.servers(resources)
     assert not resources.added
+
+
+async def test_review_retains_names_of_all_incoming_resources_for_pre_submit_checks(registration, monkeypatch):
+    from asaree.services import package_imports
+
+    importer, product, resources, _ = registration
+    sources = [package_conflicts.Resource('skill', 'first', 'first-skill', {}),
+               package_conflicts.Resource('persona', 'second', 'Persona', {})]
+    read = AsyncMock(return_value=[])
+    monkeypatch.setattr(package_conflicts, 'candidates', read)
+    monkeypatch.setattr(package_conflicts, 'load_choices', AsyncMock(return_value={}))
+    monkeypatch.setattr(package_conflicts, 'source_resources', lambda *args: sources)
+    monkeypatch.setattr(package_imports, 'limits', Limits)
+
+    @asynccontextmanager
+    async def session(**kwargs):
+        yield resources
+
+    monkeypatch.setattr(package_imports, 'system_session', session)
+    choices, conflicts, names = await package_imports.review_resources(product, importer.job, importer.root)
+    assert choices == {} and conflicts == []
+    assert [(record['kind'], record['name']) for record in names] == [('skill', 'first-skill'), ('persona', 'Persona')]
+    assert not product.added and not resources.added

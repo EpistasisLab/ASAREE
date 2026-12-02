@@ -70,6 +70,50 @@ class Resource:
         return f'{self.kind}:{self.source_id}'
 
 
+def namespace(resource: Resource, name: str) -> tuple[str, str]:
+    kind = f'knowledge:{resource.data.get("knowledge_kind")}' if resource.kind == 'knowledge' else resource.kind
+    if kind == 'knowledge:bundle':
+        name = okf_bundles.slugify(name)
+    return kind, name.lower() if resource.kind == 'skill' else name
+
+
+def name_error(resource: Resource, name: str) -> str | None:
+    if not name.strip():
+        return 'Enter a new resource name.'
+    try:
+        if resource.kind == 'skill':
+            skill_service.validate_skill_name(name)
+        if resource.kind == 'knowledge' and resource.data.get('knowledge_kind') == 'bundle':
+            bundle_name(name)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def reserved_names(sources: list[Resource], choices: dict[str, dict[str, Any]]) -> Counter[tuple[str, str]]:
+    return Counter(namespace(resource, choices.get(resource.key, {}).get('name') or resource.name)
+                   for resource in sources if choices.get(resource.key, {}).get('action') != 'reuse')
+
+
+async def rename_errors(db: AsyncSession, motoro: AsyncSession, job: PackageImport, sources: list[Resource],
+                        choices: dict[str, dict[str, Any]], requested: set[str]) -> dict[str, str]:
+    reserved = reserved_names(sources, choices)
+    errors = {}
+    for resource in sources:
+        choice = choices.get(resource.key, {})
+        if resource.key not in requested or choice.get('action') != 'rename':
+            continue
+        name = (choice.get('name') or '').strip()
+        error = name_error(resource, name)
+        if not error and reserved[namespace(resource, name)] > 1:
+            error = 'Another incoming resource uses this name. Choose a different name.'
+        if not error and await candidates(db, motoro, job, resource, name):
+            error = 'A resource with this name already exists. Choose a different name or use the existing resource.'
+        if error:
+            errors[resource.key] = error
+    return errors
+
+
 def source_resources(root: Path, limits: Limits) -> list[Resource]:
     result: list[Resource] = []
     bindings = root / 'inputs/bindings.json'
@@ -328,16 +372,12 @@ async def resolve_reuse(db: AsyncSession, motoro: AsyncSession, job: PackageImpo
 
 
 async def review(db: AsyncSession, motoro: AsyncSession, job: PackageImport, root: Path,
-                 limits: Limits, choices: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+                 limits: Limits, choices: dict[str, dict[str, Any]], *,
+                 sources: list[Resource] | None = None) -> list[dict[str, Any]]:
     conflicts = []
-    sources = await asyncio.to_thread(source_resources, root, limits)
-    def namespace(resource: Resource, name: str) -> tuple[str, str]:
-        kind = f'knowledge:{resource.data.get("knowledge_kind")}' if resource.kind == 'knowledge' else resource.kind
-        if kind == 'knowledge:bundle':
-            name = okf_bundles.slugify(name)
-        return kind, name.lower() if resource.kind == 'skill' else name
-    reserved = Counter(namespace(resource, choices.get(resource.key, {}).get('name') or resource.name)
-                       for resource in sources if choices.get(resource.key, {}).get('action') != 'reuse')
+    if sources is None:
+        sources = await asyncio.to_thread(source_resources, root, limits)
+    reserved = reserved_names(sources, choices)
     for resource in sources:
         choice = choices.get(resource.key, {})
         name = choice.get('name') if choice.get('action') == 'rename' else resource.name
@@ -355,17 +395,8 @@ async def review(db: AsyncSession, motoro: AsyncSession, job: PackageImport, roo
                 (MCPServerConfig.owner_id == job.owner_id) | MCPServerConfig.is_system.is_(True)))).all()
             if automatic_match(resource.data, list(authorized)):
                 continue
-        if choice.get('action') == 'rename' and resource.kind == 'skill':
-            try:
-                skill_service.validate_skill_name(name)
-            except ValueError as exc:
-                reason = str(exc)
-        if (choice.get('action') == 'rename' and resource.kind == 'knowledge'
-            and resource.data.get('knowledge_kind') == 'bundle'):
-            try:
-                bundle_name(name)
-            except ValueError as exc:
-                reason = str(exc)
+        if choice.get('action') == 'rename':
+            reason = name_error(resource, name)
         if reserved[namespace(resource, name)] > 1:
             reason = 'Another incoming resource uses this name. Choose a different name.'
         if not rows and reason is None:

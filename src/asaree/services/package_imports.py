@@ -162,16 +162,19 @@ async def remove_staged_product(db: Any, job: PackageImport) -> None:
 
 
 async def review_resources(db: Any, job: PackageImport, payload: Path
-                           ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+                           ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     choices = await package_conflicts.load_choices(db, job)
+    sources = await asyncio.to_thread(package_conflicts.source_resources, payload, limits())
     async with system_session(reason='review owned resource conflicts without registration') as resources:
-        conflicts = await package_conflicts.review(db, resources, job, payload, limits(), choices)
-    return choices, conflicts
+        conflicts = await package_conflicts.review(db, resources, job, payload, limits(), choices, sources=sources)
+    names = [{'kind': source.kind, 'source_id': source.source_id, 'name': source.name,
+              'knowledge_kind': source.data.get('knowledge_kind')} for source in sources]
+    return choices, conflicts, names
 
 
-def require_review(job: PackageImport, conflicts: list[dict[str, Any]]) -> None:
+def require_review(job: PackageImport, conflicts: list[dict[str, Any]], names: list[dict[str, Any]]) -> None:
     job.status = 'review_required'
-    job.preflight = {**job.preflight, 'conflicts': conflicts}
+    job.preflight = {**job.preflight, 'conflicts': conflicts, 'resource_names': names}
     job.progress = {'phase': 'review_resources'}
 
 
@@ -204,8 +207,9 @@ async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
                 await checkpoint(identifier, 'validating')
                 preflight = await joined(inspect, archive, payload, limits(), stopping,
                                          stopping=stopping, identifier=identifier)
-                _, conflicts = await review_resources(db, job, payload)
+                _, conflicts, names = await review_resources(db, job, payload)
                 preflight['conflicts'] = conflicts
+                preflight['resource_names'] = names
                 sha256 = await asyncio.to_thread(digest, archive)
                 async with get_session() as status_db:
                     await status_db.execute(update(PackageImport).where(
@@ -225,7 +229,7 @@ async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
                         await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
                     await joined(inspect, archive, payload, limits(), stopping,
                                  stopping=stopping, identifier=identifier)
-                    _, conflicts = await review_resources(db, job, payload)
+                    _, conflicts, _ = await review_resources(db, job, payload)
                     if conflicts:
                         raise RegistrationBatchError([item['message'] for item in conflicts])
                 await activate_resources(job, choices)
@@ -243,13 +247,13 @@ async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
             for path in (payload, root / 'payload-verified'):
                 await asyncio.to_thread(shutil.rmtree, path, ignore_errors=True)
             await joined(inspect, archive, payload, limits(), stopping, stopping=stopping, identifier=identifier)
-            choices, conflicts = await review_resources(db, job, payload)
+            choices, conflicts, names = await review_resources(db, job, payload)
             if conflicts:
                 state = await db.scalar(select(PackageImport.status).where(PackageImport.id == identifier)
                                         .with_for_update(key_share=True))
                 if state != 'queued':
                     return
-                require_review(job, conflicts)
+                require_review(job, conflicts, names)
                 job.error = None
                 return
             async def progress(phase: str, **counts: Any) -> None:
@@ -301,9 +305,9 @@ async def execute_package_import(_ctx: dict[str, Any], job_id: str) -> None:
                         await remove_staged_product(db, job)
                         if (isinstance(exc, RegistrationBatchError) and job.status not in {'cancelled', 'expired'}
                             and (directory(identifier) / 'payload').is_dir()):
-                            _, conflicts = await review_resources(db, job, directory(identifier) / 'payload')
+                            _, conflicts, names = await review_resources(db, job, directory(identifier) / 'payload')
                             if conflicts:
-                                require_review(job, conflicts)
+                                require_review(job, conflicts, names)
                 except Exception:
                     job.progress = {'phase': 'compensation_required'}
                 if job.status not in {'cancelled', 'expired', 'review_required'}:

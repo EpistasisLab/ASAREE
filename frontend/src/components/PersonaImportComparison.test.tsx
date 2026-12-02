@@ -23,6 +23,7 @@ const comparison: PersonaImportComparison = {
 }
 
 function show() {
+  vi.spyOn(packageImportsApi, 'validateResourceNames').mockResolvedValue({ errors: {} })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}>
     <ImportResourceConflicts importId="import" conflicts={[conflict]} busy={false} error={null} onContinue={vi.fn()} />
@@ -53,7 +54,7 @@ it('loads the diff only when opened, shows whitespace, and preserves import choi
   fireEvent.click(within(dialog).getByRole('button', { name: 'Back to import choices' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   expect(screen.getByRole('textbox', { name: 'New name for Analyst' })).toHaveValue('Analyst Imported')
-  expect(screen.getByRole('button', { name: 'Continue import' })).toBeEnabled()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Continue import' })).toBeEnabled())
 })
 
 it('reports stale comparison failures and supports retrying', async () => {

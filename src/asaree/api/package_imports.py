@@ -56,6 +56,35 @@ class ResourceChoices(BaseModel):
     choices: list[ResourceChoice] = Field(min_length=1, max_length=100000)
 
 
+async def proposed_name_errors(db: DbSession, job: PackageImport, command: ResourceChoices) -> dict[str, str]:
+    pending = {item['key']: item for item in job.preflight.get('conflicts', [])}
+    requested = set()
+    for choice in command.choices:
+        key = f'{choice.kind}:{choice.source_id}'
+        if key not in pending or key in requested:
+            raise HTTPException(422, 'Choose each pending resource once.')
+        requested.add(key)
+    if not any(choice.action == 'rename' for choice in command.choices):
+        return {}
+    choices = await package_conflicts.load_choices(db, job)
+    choices.update({f'{choice.kind}:{choice.source_id}': {'action': choice.action, 'name': (choice.name or '').strip()}
+                    for choice in command.choices})
+    sources = {}
+    for record in job.preflight.get('resource_names', []):
+        resource = package_conflicts.Resource(record['kind'], record['source_id'], record['name'],
+                                              {'knowledge_kind': record.get('knowledge_kind')})
+        sources[resource.key] = resource
+    for key, record in pending.items():
+        sources.setdefault(key, package_conflicts.Resource(record['kind'], record['source_id'], record['name'],
+                                                           record.get('resource') or {}))
+    async with AsyncExitStack() as stack:
+        resources = db
+        if any(choice.action == 'rename' and choice.kind in {'skill', 'knowledge', 'mcp'}
+               for choice in command.choices):
+            resources = await stack.enter_async_context(system_session(reason='validate owned import resource names'))
+        return await package_conflicts.rename_errors(db, resources, job, list(sources.values()), choices, requested)
+
+
 def payload(job: PackageImport) -> dict[str, Any]:
     result = {key: getattr(job, key) for key in (
         'id', 'status', 'sha256', 'preflight', 'progress', 'error', 'experiment_id',
@@ -277,6 +306,10 @@ async def resolve_resources(identifier: uuid.UUID, command: ResourceChoices,
             local_id = uuid.uuid5(job.id, f'{kind}:{choice.source_id}')
             provenance = {'action': 'rename', 'name': name}
         selected.append((key, local_id, provenance))
+    errors = await proposed_name_errors(db, job, command)
+    if errors:
+        raise HTTPException(422, {'message': 'Some resource names are unavailable. Choose new names before importing.',
+                                  'errors': errors})
     for key, local_id, provenance in selected:
         row = await db.get(ImportedIdentity, (job.id, 'resource_choice', key))
         if row is None:
@@ -289,6 +322,15 @@ async def resolve_resources(identifier: uuid.UUID, command: ResourceChoices,
     job.generation += 1
     await db.commit()
     return payload(job)
+
+
+@router.post('/{identifier}/validate-resource-names')
+async def validate_resource_names(identifier: uuid.UUID, command: ResourceChoices,
+                                   db: DbSession, user: CurrentUser) -> dict[str, Any]:
+    job = await owned(db, identifier, user.id)
+    if job.status != 'review_required' or job.expires_at <= datetime.now(UTC):
+        raise HTTPException(409, 'Only an unexpired import awaiting review can be checked.')
+    return {'errors': await proposed_name_errors(db, job, command)}
 
 
 @router.get('/{identifier}/files')

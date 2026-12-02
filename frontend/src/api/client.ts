@@ -180,6 +180,8 @@ export const packageImportsApi = {
   get: (id: string) => request<PackageImport>(`${importBase}/${id}`),
   command: (id: string, command: 'cancel' | 'retry') => request<PackageImport>(`${importBase}/${id}/${command}`, { method: 'POST' }),
   resolveResources: (id: string, choices: import('@/types/packageImports').ImportResourceChoice[]) => request<PackageImport>(`${importBase}/${id}/resolutions`, { method: 'POST', body: { choices } }),
+  validateResourceNames: (id: string, choices: import('@/types/packageImports').ImportResourceChoice[], signal?: AbortSignal) =>
+    request<{ errors: Record<string, string> }>(`${importBase}/${id}/validate-resource-names`, { method: 'POST', body: { choices }, signal }),
   comparePersona: (id: string, sourceId: string, candidateId: string, fingerprint: string, signal?: AbortSignal) =>
     request<import('@/types/packageImports').PersonaImportComparison>(`${importBase}/${id}/persona-comparison?${new URLSearchParams({ source_id: sourceId, candidate_id: candidateId, fingerprint })}`, { signal }),
   compareResource: (id: string, kind: Exclude<import('@/types/packageImports').ImportResourceConflict['kind'], 'persona'>,

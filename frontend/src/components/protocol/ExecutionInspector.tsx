@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Coins, CircleDollarSign, Clock3 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Coins, CircleDollarSign, Clock3, X } from 'lucide-react'
 import { experimentsApi, type ResultsScope } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -108,7 +108,9 @@ function SlotInspector({ experimentId, slotId, scope, onClose, onBackToCell, onS
   return <aside className={`${embedded ? 'relative h-full min-h-0 min-w-0' : 'absolute inset-0 z-20'} @container flex flex-col overflow-y-auto border-l bg-card p-3`} aria-label="Result details">
     <div className="mb-3 flex items-center justify-between gap-2">
       {onBackToCell && <Button variant="outline" size="xs" className={embedded ? '@min-[800px]/inspectors:hidden' : undefined} onClick={onBackToCell}>Back to cell</Button>}
-      <Button variant="ghost" size="xs" className="ml-auto" onClick={onClose}>{embedded ? 'Close replicate' : 'Close'}</Button>
+      <Button variant="outline" size="icon" className="ml-auto" aria-label="Close replicate" onClick={onClose}>
+        <X className="size-4" aria-hidden="true" />
+      </Button>
     </div>
     <div className="-mx-3 mb-4 shrink-0 border-b bg-muted/20 px-3 pb-4 pt-2">
       <div className={onSelectSlot ? `grid grid-cols-[2rem_minmax(0,1fr)_2rem] items-stretch gap-2 ${embedded ? '@min-[800px]/inspectors:grid-cols-1' : ''}` : ''}>
@@ -179,7 +181,14 @@ export function ExecutionInspector({ experimentId, experiment, selection, onClos
   if (selection.type === 'cell') return <CellInspector key={`${JSON.stringify(scope)}:${selection.cellId ?? selection.cellLabel}`} experimentId={experimentId} selection={selection} scope={scope} onClose={onClose} usageMetricKeys={usageMetricKeys} />
   const slotId = selection.type === 'execution' ? selection.slotId : selection.type === 'row' ? selection.rowResultId : lookup.data?.slot_id
   if (slotId) return <SlotInspector key={`${JSON.stringify(scope)}:${slotId}`} experimentId={experimentId} slotId={slotId} scope={scope} onClose={onClose} usageMetricKeys={usageMetricKeys} />
-  return <aside className="absolute inset-0 z-20 bg-card p-3"><Button size="xs" onClick={onClose}>Close</Button><p className="mt-2 text-xs">{lookup.isFetching ? 'Loading result…' : lookup.error?.message ?? 'Expand the cell to inspect a replicate.'}</p></aside>
+  return <aside className="absolute inset-0 z-20 bg-card p-3">
+    <div className="flex justify-end">
+      <Button variant="outline" size="icon" aria-label="Close replicate" onClick={onClose}>
+        <X className="size-4" aria-hidden="true" />
+      </Button>
+    </div>
+    <p className="mt-2 text-xs">{lookup.isFetching ? 'Loading result…' : lookup.error?.message ?? 'Expand the cell to inspect a replicate.'}</p>
+  </aside>
 }
 
 function CellInspector({ experimentId, selection, scope, onClose, usageMetricKeys }: { experimentId: string; selection: Extract<ResultsSelection, { type: 'cell' }>; scope: ResultsScope; onClose: () => void; usageMetricKeys: Record<string, UsageMetric> }) {
@@ -233,7 +242,13 @@ function CellInspectorContent({ experimentId, selection, scope, onClose, onSelec
   const usageLabels = usageMetricLabels(!!cell.data?.total && (cell.data.counts?.completed ?? 0) >= cell.data.total)
   return <ResultsInspectorSplit replicate={slot ? <SlotInspector key={slot} embedded experimentId={experimentId} slotId={slot} scope={scope} usageMetricKeys={usageMetricKeys} onClose={() => setSlot(undefined)}
     onBackToCell={() => setSlot(undefined)} onSelectSlot={range || executionSearch ? undefined : setSlot} /> : undefined}>
-    <aside ref={listPanel} className={`@container min-h-0 min-w-0 overflow-y-auto border-l bg-card p-3 ${slot ? 'hidden @min-[800px]/inspectors:block' : ''}`} aria-label="Cell result details"><div className="mb-3 flex items-center justify-between gap-2"><p className="text-xs text-muted-foreground">Results / Cell</p><Button size="xs" variant="ghost" onClick={onClose}>Close</Button></div>
+    <aside ref={listPanel} className={`@container min-h-0 min-w-0 overflow-y-auto border-l bg-card p-3 ${slot ? 'hidden @min-[800px]/inspectors:block' : ''}`} aria-label="Cell result details">
+    <div className="mb-3 flex items-center justify-between gap-2">
+      <p className="text-xs text-muted-foreground">Results / Cell</p>
+      <Button variant="outline" size="icon" aria-label="Close cell" onClick={onClose}>
+        <X className="size-4" aria-hidden="true" />
+      </Button>
+    </div>
     {cell.isPending && <Skeleton className="h-24" />}
     {cell.data && <>
       <div className="-mx-3 mb-4 grid grid-cols-[2rem_minmax(0,1fr)_2rem] items-stretch gap-2 border-b bg-muted/20 px-3 pb-4 pt-2">

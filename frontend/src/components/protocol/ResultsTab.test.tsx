@@ -101,7 +101,7 @@ describe('bounded Results reads', () => {
     fireEvent.click(bar)
     const inspector = await screen.findByRole('complementary', { name: 'Cell result details' })
     expect(bar).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.click(within(inspector).getByRole('button', { name: 'Close' }))
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Close cell' }))
     expect(screen.queryByRole('complementary', { name: 'Cell result details' })).not.toBeInTheDocument()
     expect(bar).toHaveAttribute('aria-pressed', 'false')
   })
@@ -582,7 +582,7 @@ describe('bounded Results reads', () => {
     expect(within(list).getByText('Showing 11–13 of 13 replicates')).toBeInTheDocument()
     expect(within(list).getByText('Replicate 11').closest('button')).not.toHaveAttribute('aria-current')
     expect(close).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
     expect(close).toHaveBeenCalledOnce()
   })
 

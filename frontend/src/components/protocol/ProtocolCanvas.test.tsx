@@ -322,7 +322,7 @@ describe('ProtocolCanvas connector adds', () => {
     })
   })
 
-  it('shows each connected Agent’s recent turns and opens the matching Reason + Act settings', async () => {
+  it('opens Recent turns settings from Memory and saves full tool results', async () => {
     const user = userEvent.setup()
     const roles = [
       { id: 'writer', label: 'Writer', window: 5 },
@@ -331,11 +331,11 @@ describe('ProtocolCanvas connector adds', () => {
     const graph: ProtocolGraph = {
       nodes: [
         { id: 'memory', type: 'memory', position: { x: 0, y: 0 }, data: defaultMemoryNodeData() },
-        ...roles.flatMap(({ id, label, window }) => [
+        ...roles.flatMap<ProtocolNode>(({ id, label, window }) => [
           { id, type: 'agent', position: { x: 0, y: 0 }, data: defaultAgentNodeData(label) },
           { id: id + '-pattern', type: 'pattern_reason_act', position: { x: 0, y: 0 }, data: {
             ...defaultReasonActPatternNodeData(label + ' pattern'),
-            config: { ...defaultReasonActPatternNodeData().config, scratchpad_window: window },
+            config: { ...defaultReasonActPatternNodeData().config, scratchpad_window: window, observation_format: 'summarized' },
           } },
         ]),
       ],
@@ -356,14 +356,13 @@ describe('ProtocolCanvas connector adds', () => {
     expect(pattern.getByRole('spinbutton', { name: 'Recent turns' })).toHaveValue(5)
     expect(pattern.getByText('Advanced').closest('details')).not.toHaveAttribute('open')
     await user.click(pattern.getByText('Advanced'))
-    const detail = pattern.getByRole('combobox', { name: 'Tool result detail' })
-    expect(detail).toHaveTextContent('Full')
-    await user.click(detail)
-    await user.click(await screen.findByRole('option', { name: 'Truncated' }))
+    expect(pattern.getByRole('switch', { name: 'Keep recent turns' })).toBeChecked()
+    expect(pattern.queryByRole('combobox', { name: 'Tool result detail' })).not.toBeInTheDocument()
+    fireEvent.change(pattern.getByRole('spinbutton', { name: 'Recent turns' }), { target: { value: '6' } })
     await waitFor(() => {
       const persisted = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))
       expect(persisted?.nodes.find((node) => node.id === 'writer-pattern')?.data.config).toMatchObject({
-        scratchpad_window: 5, observation_format: 'summarized',
+        scratchpad_window: 6, observation_format: 'raw',
       })
     })
   })

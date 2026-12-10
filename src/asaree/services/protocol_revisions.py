@@ -22,7 +22,11 @@ from asaree.services.datasets import get_dataset_by_name
 from asaree.services.design_revisions import get_current_revision
 from asaree.services.experiment_versions import experiment_settings, publication_matches_experiment
 from asaree.services.indexed_row_source import read_indexed_row_source
-from asaree.services.protocol_graph_schema import functional_protocol_graph_hash
+from asaree.services.protocol_graph_schema import (
+    functional_protocol_graph_hash,
+    normalize_protocol_graph,
+    validate_full_tool_result_factors,
+)
 from asaree.services.sampling_snapshots import freeze_sampling, sampling_policy_is_current
 from asaree.services.skill_references import skill_projection, validate_references
 
@@ -150,8 +154,9 @@ async def publish_protocol(
         design_spec=experiment.design_spec if experiment is not None else None,
     )
     published = await get_published_revision(db, protocol)
+    draft_graph = normalize_protocol_graph(protocol.graph, full_tool_results=True)
     unchanged = (
-        published is not None and is_draft_published(protocol, published)
+        published is not None and draft_graph == protocol.graph and is_draft_published(protocol, published)
         and await publication_matches_experiment(db, protocol, published)
         and published.dataset_inputs == dataset_inputs
     )
@@ -161,6 +166,7 @@ async def publish_protocol(
         return published
     if experiment is not None and experiment.locked_at is not None:
         raise ValueError("Experiment is locked. Unlock it before publishing a changed experiment.")
+    validate_full_tool_result_factors(draft_graph, experiment.design_spec if experiment is not None else None)
     if experiment is not None:
         from asaree.services.design_generation import get_design_impact
         incomplete_skills = any(
@@ -196,7 +202,7 @@ async def publish_protocol(
         name=name,
         note=note,
         graph=await freeze_sampling(
-            protocol.graph, design_spec=experiment.design_spec if experiment is not None else None,
+            draft_graph, design_spec=experiment.design_spec if experiment is not None else None,
             owner_id=owner_id or protocol.owner_id,
         ),
         experiment_snapshot=experiment_settings(experiment) if experiment is not None else None,
@@ -209,6 +215,8 @@ async def publish_protocol(
     if skill_projection(revision.graph):
         await validate_references(db, protocol.owner_id, publication_id=revision.id)
     retain_inputs(db, dataset_inputs, publication_id=revision.id)
+    if draft_graph != protocol.graph:
+        protocol.graph = draft_graph
     protocol.published_revision_id = revision.id
     await db.flush()
     # A published canvas creates a new definition of "current". Preserve any

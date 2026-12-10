@@ -251,7 +251,6 @@ export function bindableFieldsForNode(node: Node): BindableFieldSpec[] {
         { fieldPath: 'config.max_iterations', label: 'Max iterations', levelType: 'number' },
         { fieldPath: 'config.include_scratchpad', label: 'Keep recent turns', levelType: 'boolean' },
         { fieldPath: 'config.scratchpad_window', label: 'Recent turns', levelType: 'number' },
-        { fieldPath: 'config.observation_format', label: 'Tool result detail', levelType: 'string' },
       ]
     case 'pattern_single_agent_baseline':
       return [

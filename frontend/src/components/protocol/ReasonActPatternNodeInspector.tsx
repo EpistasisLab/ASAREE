@@ -2,12 +2,10 @@ import { Repeat2, Split, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { nodeAccent } from '@/lib/nodeAccent'
 import { isUnderIterated } from '@/lib/reasonActIterations'
-import { observationFormatLabels, observationFormats } from '@/lib/reasonActSettings'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { NodeInspectorDialog } from './NodeInspectorDialog'
 import type { ReasonActPatternConfig, ReasonActPatternNodeData, ProtocolNode } from '@/types/protocols'
@@ -19,7 +17,7 @@ const ACCENT = nodeAccent('pattern_reason_act')
 // run: protocol_execution.py's _resolve_pattern_config reads this wired
 // pattern node's own (already factor-patched) data.config into a real
 // Motoro PatternConfig, passed straight into create_agent/update_agent
-// -- editing max_iterations/observation_format/etc. here changes execution.
+// -- editing max_iterations or the recent-turn settings changes execution.
 // Each field is also factor-bindable, so varying e.g. max_iterations across
 // cells works the same way any other field-level binding does.
 // No Delete button in the header -- an agent's execution pattern must
@@ -73,7 +71,7 @@ export function ReasonActPatternNodeInspector({
   }
 
   function patchConfig(patch: Partial<ReasonActPatternConfig>) {
-    onChange(node!.id, { ...data, config: { ...config, ...patch } })
+    onChange(node!.id, { ...data, config: { ...config, ...patch, observation_format: 'raw' } })
   }
 
   return (
@@ -126,7 +124,7 @@ export function ReasonActPatternNodeInspector({
         <div className="space-y-1.5">
           <Label id="reason-act-recent-turns-label" htmlFor="reason-act-scratchpad-window">Recent turns</Label>
           <p id="reason-act-recent-turns-description" className="text-xs text-muted-foreground">
-            {recentTurnsEnabled ? 'How many of the Agent’s latest turns and tool results stay visible to the model.' : 'Recent turns are off. Turn them on in Advanced to keep prior tool results available.'}
+            {recentTurnsEnabled ? 'How many of the Agent’s latest turns and full tool results stay visible to the model.' : 'Recent turns are off. Turn them on in Advanced to keep prior tool results available.'}
           </p>
           {recentTurnsEnabled && <Input
             id="reason-act-scratchpad-window"
@@ -139,37 +137,19 @@ export function ReasonActPatternNodeInspector({
         </div>
         <details className="border-t pt-2">
           <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
-          <div className="mt-3 space-y-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="space-y-1">
-                <Label htmlFor="reason-act-scratchpad">Keep recent turns</Label>
-                <p id="reason-act-keep-turns-description" className="text-xs text-muted-foreground">
-                  Memory requires recent turns. Turning them off removes earlier tool results from later model calls and can cause repeated calls.
-                </p>
-              </div>
-              <Switch
-                id="reason-act-scratchpad"
-                aria-describedby="reason-act-keep-turns-description"
-                checked={recentTurnsEnabled}
-                onCheckedChange={(checked) => patchConfig({ include_scratchpad: checked })}
-              />
+          <div className="mt-3 flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="reason-act-scratchpad">Keep recent turns</Label>
+              <p id="reason-act-keep-turns-description" className="text-xs text-muted-foreground">
+                Memory requires recent turns. Turning them off removes earlier tool results from later model calls and can cause repeated calls.
+              </p>
             </div>
-            <div className="space-y-1.5">
-              <Label id="reason-act-tool-result-detail">Tool result detail</Label>
-              <Select value={config.observation_format ?? 'raw'} onValueChange={(value) => {
-                if (value) patchConfig({ observation_format: value })
-              }}>
-                <SelectTrigger aria-labelledby="reason-act-tool-result-detail" className="w-full">
-                  <SelectValue>{(value: ReasonActPatternConfig['observation_format']) => observationFormatLabels[value]}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {observationFormats.map((format) => (
-                    <SelectItem key={format} value={format}>{observationFormatLabels[format]}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">Truncated keeps the beginning of long tool results, up to the server’s character limit.</p>
-            </div>
+            <Switch
+              id="reason-act-scratchpad"
+              aria-describedby="reason-act-keep-turns-description"
+              checked={recentTurnsEnabled}
+              onCheckedChange={(checked) => patchConfig({ include_scratchpad: checked })}
+            />
           </div>
         </details>
       </section>

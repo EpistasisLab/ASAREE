@@ -17,7 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { datasetsApi, mcpServersApi } from '@/api/client'
 import { isPromptReferenceField, type PromptReferenceScope } from '@/lib/promptReferences'
-import { observationFormatLabels, observationFormats } from '@/lib/reasonActSettings'
+import { withFullToolResults } from '@/lib/reasonActSettings'
 import { cardAccent, cn, hashToChartHue, HUD_ACCENT_RING_CLASSNAME, PICKER_GROUP_CLASSNAME } from '@/lib/utils'
 import { groupFactorCreationFields, pickToolNamesForServer, selectableMcpServers, type UnboundField } from './bindableFields'
 import { useProviderModels } from './useProviderModels'
@@ -270,15 +270,6 @@ export function PatternLevelRow({ value, onChange }: { value: StructuredLevel; o
       )}
       {slug === 'reason_act' && <>
         {(params.include_scratchpad ?? true) && <div className="space-y-1"><Label className="text-xs">Recent turns</Label><Input aria-label="Recent turns" type="number" min="1" value={(params.scratchpad_window as number | undefined) ?? ''} onChange={(event) => patchParams({ scratchpad_window: event.target.value === '' ? null : Number(event.target.value) })} /></div>}
-        <div className="space-y-1">
-          <Label className="text-xs">Tool result detail</Label>
-          <Select value={params.observation_format === 'summarized' ? 'summarized' : 'raw'} onValueChange={(value) => value && patchParams({ observation_format: value })}>
-            <SelectTrigger aria-label="Tool result detail" className="w-full">
-              <SelectValue>{(value: keyof typeof observationFormatLabels) => observationFormatLabels[value]}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>{observationFormats.map((format) => <SelectItem key={format} value={format}>{observationFormatLabels[format]}</SelectItem>)}</SelectContent>
-          </Select>
-        </div>
       </>}
     </div>
   )
@@ -689,7 +680,7 @@ function StandardFactorEditorDialog({
         : (draftLevels as string[]).flatMap((level, index) => (index === 0 && hasCanvasBaseline) || level.trim() ? [index] : [])
     const parsedLevels =
       isStructuredLevelType(draftLevelType)
-        ? draftLevels
+        ? draftLevelType === 'pattern' ? draftLevels.map(withFullToolResults) : draftLevels
         : draftLevelType === 'boolean'
           ? [false, true]
           : selectedIndexes.map((index) => parseLevelValue((draftLevels as string[])[index], draftLevelType))

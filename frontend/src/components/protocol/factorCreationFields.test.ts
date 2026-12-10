@@ -37,7 +37,7 @@ it('uses connector labels for every model and MCP family and orders components a
   const connectors = groups[0].connectors
   expect(connectors.map((connector) => connector.label)).toEqual(['Agent', 'Model', 'Pattern', 'Tools'])
   expect(connectors.find((connector) => connector.label === 'Model')?.components.map((component) => component.label)).toEqual(['model_anthropic', 'model_azure_foundry', 'model_local', 'model_openai', 'model_openrouter'])
-  expect(connectors.find((connector) => connector.label === 'Pattern')?.components[0].fields.map((field) => field.fieldLabel)).toEqual(['Keep recent turns', 'Max iterations', 'Recent turns', 'Tool result detail'])
+  expect(connectors.find((connector) => connector.label === 'Pattern')?.components[0].fields.map((field) => field.fieldLabel)).toEqual(['Keep recent turns', 'Max iterations', 'Recent turns'])
 })
 
 it('routes both knowledge kinds through the dialog and offers connector modes once per agent', () => {

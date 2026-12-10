@@ -303,6 +303,8 @@ describe('ProtocolCanvas connector adds', () => {
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Applies to Researcher, Reviewer')).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: label }))
+    if (path === 'config.behavior') expect(within(dialog).getByText('Recent turns only')).toBeInTheDocument()
+    if (path === 'config.enabled') expect(within(dialog).getByText(/Memory off · recent turns still available/)).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save factor' }))
     await waitFor(() => expect(save).toHaveBeenCalledWith('experiment-1', expect.objectContaining({
       design_spec: expect.objectContaining({ factors: [expect.objectContaining({ level_type: type, levels })] }),
@@ -317,6 +319,52 @@ describe('ProtocolCanvas connector adds', () => {
       }
       expect(persisted?.nodes.find((item) => item.id === 'a')?.data.factor_bindings).toBeUndefined()
       expect(persisted?.nodes.find((item) => item.id === 'b')?.data.factor_bindings).toBeUndefined()
+    })
+  })
+
+  it('shows each connected Agent’s recent turns and opens the matching Reason + Act settings', async () => {
+    const user = userEvent.setup()
+    const roles = [
+      { id: 'writer', label: 'Writer', window: 5 },
+      { id: 'reviewer', label: 'Reviewer', window: 10 },
+    ]
+    const graph: ProtocolGraph = {
+      nodes: [
+        { id: 'memory', type: 'memory', position: { x: 0, y: 0 }, data: defaultMemoryNodeData() },
+        ...roles.flatMap(({ id, label, window }) => [
+          { id, type: 'agent', position: { x: 0, y: 0 }, data: defaultAgentNodeData(label) },
+          { id: id + '-pattern', type: 'pattern_reason_act', position: { x: 0, y: 0 }, data: {
+            ...defaultReasonActPatternNodeData(label + ' pattern'),
+            config: { ...defaultReasonActPatternNodeData().config, scratchpad_window: window },
+          } },
+        ]),
+      ],
+      edges: roles.flatMap(({ id }) => [
+        { id: id + '-memory', source: 'memory', target: id, targetHandle: 'memory' },
+        { id: id + '-edge', source: id + '-pattern', target: id, targetHandle: 'architectural_pattern' },
+      ]),
+    }
+    const { client } = renderCanvas(graph)
+
+    fireEvent.doubleClick(screen.getByTestId('rf__node-memory'))
+    const memory = within(await screen.findByRole('dialog'))
+    expect(memory.getByRole('list', { name: 'Recent turns by Agent' })).toHaveTextContent('Writer · 5 recent turns')
+    expect(memory.getByRole('list', { name: 'Recent turns by Agent' })).toHaveTextContent('Reviewer · 10 recent turns')
+    await user.click(memory.getByRole('button', { name: 'Reason + Act settings for Writer' }))
+
+    const pattern = within(await screen.findByRole('dialog', { name: 'Writer pattern' }))
+    expect(pattern.getByRole('spinbutton', { name: 'Recent turns' })).toHaveValue(5)
+    expect(pattern.getByText('Advanced').closest('details')).not.toHaveAttribute('open')
+    await user.click(pattern.getByText('Advanced'))
+    const detail = pattern.getByRole('combobox', { name: 'Tool result detail' })
+    expect(detail).toHaveTextContent('Full')
+    await user.click(detail)
+    await user.click(await screen.findByRole('option', { name: 'Truncated' }))
+    await waitFor(() => {
+      const persisted = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))
+      expect(persisted?.nodes.find((node) => node.id === 'writer-pattern')?.data.config).toMatchObject({
+        scratchpad_window: 5, observation_format: 'summarized',
+      })
     })
   })
 

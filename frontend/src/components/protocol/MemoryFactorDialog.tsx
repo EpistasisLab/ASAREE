@@ -78,8 +78,8 @@ export function MemoryFactorDialog({ data, agentLabels, factors, initialPath, on
         {existingPath && <p className="text-xs text-muted-foreground">Remove the current factor to change its type.</p>}
         {blocked ? <p role="status" className="text-sm text-muted-foreground">{blocked}</p> : <>
           <p className="text-xs text-muted-foreground">
-            {path === 'config.behavior' ? 'Keep the scratchpad window and summary preset fixed. Vary whether Agents summarize older turns and share findings.'
-              : path === 'config.enabled' ? 'Compare the selected summary preset with the normal scratchpad alone.' : 'Compare both presets with Memory enabled in every cell.'}
+            {path === 'config.behavior' ? 'Keep the recent-turn window and summary preset fixed. Vary whether Agents summarize older turns and share findings.'
+              : path === 'config.enabled' ? 'Memory off · recent turns still available. Memory on adds rolling summaries and shared findings.' : 'Compare both presets with Memory enabled in every cell.'}
           </p>
           <div className="space-y-2">
             <Label htmlFor="memory-factor-name">Factor name</Label>
@@ -96,7 +96,7 @@ export function MemoryFactorDialog({ data, agentLabels, factors, initialPath, on
             <TableBody>
               {behaviors.map((level, index) => <TableRow key={level}>
                 <TableCell>
-                  {levelLabels[index]}
+                  {memoryBehaviorLabels[level]}
                   {index === 0 && <div className="text-xs text-muted-foreground">Default for Test Run</div>}
                 </TableCell>
                 <TableCell>{level === 'scratchpad_only' ? 'Off' : 'On'}</TableCell>

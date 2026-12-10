@@ -932,8 +932,6 @@ export function defaultSingleAgentBaselinePatternNodeData(label = 'Single-Agent 
 }
 
 // Persona nodes configure agent personality traits via OCEAN framework.
-// Unlike Memory (which is dashed/no runtime effect), Persona has real runtime
-// effect via _resolve_persona_config in protocol_execution.py.
 export interface PersonaNodeConfig {
   // Which mode: library selection, direct text, or file upload
   mode: 'library' | 'text' | 'file'

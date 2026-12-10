@@ -6,7 +6,7 @@ export const memoryPresetLabels: Record<MemoryPreset, string> = {
 }
 
 export const memoryBehaviorLabels: Record<MemoryBehavior, string> = {
-  scratchpad_only: 'Scratchpad only',
+  scratchpad_only: 'Recent turns only',
   rolling_summary: 'Rolling summary only',
   rolling_summary_and_sharing: 'Rolling summary + sharing',
 }

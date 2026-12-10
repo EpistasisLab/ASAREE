@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import type { DesignFactor } from '@/types/experiments'
 import type { ProtocolGraph } from '@/types/protocols'
 import { factorValueKey } from '@/lib/experiment'
+import { observationFormatLabels, observationFormats } from '@/lib/reasonActSettings'
 import { PatternLevelRow } from './FactorEditorDialog'
 import { computeFactorName, defaultFactorLevelLabels, seedLevels } from './factorLevels'
 import { PATTERN_FACTOR_PATH, patternFactorFields, patternFactorConflict } from './patternFactors'
@@ -92,7 +93,14 @@ export function PatternFactorDialog({ patternNodeId, graph, nodeLabel, factors, 
             <div className="min-w-0 flex-1 space-y-2">
               <p className="font-mono text-xs">Level {index + 1}{index === 0 ? ' · default test selection' : ''}</p>
               <Input aria-label={`Level ${index + 1} label`} value={labels[index] ?? ''} onChange={(event) => setDraft({ ...draft, level_labels: labels.map((label, i) => i === index ? event.target.value : label) })} />
-              {structured ? <PatternLevelRow value={level as Record<string, unknown>} onChange={(next) => setDraft({ ...draft, levels: draft.levels.map((value, i) => i === index ? next : value) })} /> : boolean ? <p className="font-mono text-xs">{level ? 'Enabled' : 'Disabled'}</p> : path === 'config.observation_format' ? <Select value={String(level) || '__none__'} onValueChange={(value) => value && setDraft({ ...draft, levels: draft.levels.map((level, i) => i === index ? value : level) })}><SelectTrigger aria-label={`Level ${index + 1} value`} className="w-full"><SelectValue>{String(level) || 'Select format…'}</SelectValue></SelectTrigger><SelectContent><SelectItem value="__none__" disabled>Select format…</SelectItem>{['raw', 'summarized'].map((format) => <SelectItem key={format} value={format}>{format}</SelectItem>)}</SelectContent></Select> : <Input aria-label={`Level ${index + 1} value`} type={numeric ? 'number' : 'text'} min={numeric ? 1 : undefined} step={numeric ? 1 : undefined} value={String(level)} onChange={(event) => setDraft({ ...draft, levels: draft.levels.map((value, i) => i === index ? event.target.value : value) })} />}
+              {structured ? <PatternLevelRow value={level as Record<string, unknown>} onChange={(next) => setDraft({ ...draft, levels: draft.levels.map((value, i) => i === index ? next : value) })} /> : boolean ? <p className="font-mono text-xs">{level ? 'Enabled' : 'Disabled'}</p> : path === 'config.observation_format' ? (
+                <Select value={String(level) || '__none__'} onValueChange={(value) => value && setDraft({ ...draft, levels: draft.levels.map((level, i) => i === index ? value : level) })}>
+                  <SelectTrigger aria-label={`Level ${index + 1} value`} className="w-full">
+                    <SelectValue>{observationFormatLabels[level as keyof typeof observationFormatLabels] ?? 'Select detail…'}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent><SelectItem value="__none__" disabled>Select detail…</SelectItem>{observationFormats.map((format) => <SelectItem key={format} value={format}>{observationFormatLabels[format]}</SelectItem>)}</SelectContent>
+                </Select>
+              ) : <Input aria-label={`Level ${index + 1} value`} type={numeric ? 'number' : 'text'} min={numeric ? 1 : undefined} step={numeric ? 1 : undefined} value={String(level)} onChange={(event) => setDraft({ ...draft, levels: draft.levels.map((value, i) => i === index ? event.target.value : value) })} />}
             </div>
             {!boolean && <><Button variant="ghost" size="icon-sm" aria-label="Move level up" disabled={saving || index === 0} onClick={() => move(index, -1)}><ArrowUp className="size-3.5" /></Button><Button variant="ghost" size="icon-sm" aria-label="Move level down" disabled={saving || index === draft.levels.length - 1} onClick={() => move(index, 1)}><ArrowDown className="size-3.5" /></Button><Button variant="ghost" size="icon-sm" aria-label="Remove level" disabled={saving || draft.levels.length <= 2} onClick={() => setDraft({ ...draft, levels: draft.levels.filter((_, i) => i !== index), level_labels: labels.filter((_, i) => i !== index) })}><X className="size-3.5" /></Button></>}
           </div>)}</fieldset>

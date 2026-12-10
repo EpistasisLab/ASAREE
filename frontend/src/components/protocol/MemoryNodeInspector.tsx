@@ -9,9 +9,9 @@ import type { MemoryNodeData, ProtocolNode } from '@/types/protocols'
 
 const ACCENT = nodeAccent('memory')
 
-export function MemoryNodeInspector({ node, agentLabels, onChange, onDelete, onClose }: {
+export function MemoryNodeInspector({ node, recipients, onChange, onDelete, onClose }: {
   node: ProtocolNode & { data: MemoryNodeData }
-  agentLabels: string[]
+  recipients: { id: string; label: string; recentTurns: string; openSettings?: () => void; settingsLabel?: string }[]
   onChange: (nodeId: string, data: MemoryNodeData) => void
   onDelete: (nodeId: string) => void
   onClose: () => void
@@ -20,7 +20,7 @@ export function MemoryNodeInspector({ node, agentLabels, onChange, onDelete, onC
   const preset = data.config?.preset
   const bound = !!data.factor_bindings?.['config.preset']
   const behavior = data.factor_bindings?.['config.behavior'] ? data.config?.behavior : undefined
-  const scope = agentLabels.length > 1 ? 'Shared by ' + agentLabels.join(', ') : agentLabels.length === 1 ? 'Private to ' + agentLabels[0] : 'Connect Memory to an Agent.'
+  const scope = recipients.length > 1 ? 'Shared memory' : recipients.length === 1 ? 'Private memory' : 'Connect Memory to an Agent.'
 
   return (
     <NodeInspectorDialog
@@ -35,6 +35,12 @@ export function MemoryNodeInspector({ node, agentLabels, onChange, onDelete, onC
       onClose={onClose}
     >
       <p className="text-xs text-muted-foreground">{scope}</p>
+      {recipients.length > 0 && <ul aria-label="Recent turns by Agent" className="space-y-2 rounded-lg border px-3 py-2">
+        {recipients.map(({ id, label, recentTurns, openSettings, settingsLabel = 'Reason + Act settings' }) => <li key={id} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <span className="text-xs"><span className="font-medium">{label}</span> · {recentTurns}</span>
+          {openSettings && <Button variant="link" size="sm" className="h-auto p-0 text-xs" aria-label={settingsLabel + ' for ' + label} onClick={openSettings}>{settingsLabel}</Button>}
+        </li>)}
+      </ul>}
       {behavior && <p className="text-xs text-muted-foreground">Default Test Run behavior is {memoryBehaviorLabels[behavior]}.</p>}
       <div className="space-y-2">
         <Label id="memory-summary-detail">Summary detail</Label>

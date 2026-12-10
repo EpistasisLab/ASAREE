@@ -2250,10 +2250,34 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   // shows the node's own plain label, unaffected.
   const factorNodeLabel = selectedNode ? agentTracedLabel(selectedNode, edges, nodes) : ''
   const memoryFactorNode = nodes.find((node) => node.id === memoryFactorNodeId && node.type === 'memory')
-  const memoryAgentLabels = (memoryId: string) => {
+  const memoryRecipients = (memoryId: string) => {
     const recipients = new Set(edges.filter((edge) => edge.source === memoryId && edge.targetHandle === 'memory').map((edge) => edge.target))
-    return nodes.filter((node) => recipients.has(node.id)).map((node) => String(node.data.label || node.id))
+    return nodes.filter((node) => recipients.has(node.id))
   }
+  const memoryRecipientSettings = (memoryId: string) => memoryRecipients(memoryId).map((agent) => {
+    const label = String(agent.data.label || agent.id)
+    const edge = edges.find((candidate) => candidate.target === agent.id && candidate.targetHandle === 'architectural_pattern')
+    const pattern = nodes.find((candidate) => candidate.id === edge?.source)
+    const override = agent.data.pattern_override as {
+      execution_pattern?: string
+      pattern_params?: { reason_act?: ReasonActPatternNodeData['config'] }
+    } | undefined
+    if (override?.execution_pattern === 'single_agent_baseline' || (!override && pattern?.type === 'pattern_single_agent_baseline')) {
+      return { id: agent.id, label, recentTurns: 'Uses Single-Agent Baseline' }
+    }
+    if (!pattern && !override) return { id: agent.id, label, recentTurns: 'Reason + Act defaults to 10 recent turns' }
+    const config = override ? override.pattern_params?.reason_act : (pattern?.data as ReasonActPatternNodeData | undefined)?.config
+    const count = config?.scratchpad_window === undefined ? 10 : config.scratchpad_window
+    const recentTurns = config?.include_scratchpad === false ? 'Recent turns off'
+      : count === null ? 'Recent turns need a limit' : count + (count === 1 ? ' recent turn' : ' recent turns')
+    const factor = (agent.data.factor_bindings as Record<string, string> | undefined)?.[PATTERN_FACTOR_PATH]
+    if (override) return {
+      id: agent.id, label, recentTurns,
+      openSettings: factor && !experimentLocked ? () => requestEditFactor(factor) : undefined,
+      settingsLabel: 'Pattern factor settings',
+    }
+    return { id: agent.id, label, recentTurns, openSettings: pattern ? () => setSelectedNodeId(pattern.id) : undefined }
+  })
   // Removing a node or field leaves its factor declared and unbound for
   // explicit design review. Factor dialogs handle intentional factor removal.
   function updateNodeData(
@@ -2593,7 +2617,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         ) : selectedNode?.type === 'memory' ? (
           <MemoryNodeInspector
             node={{ id: selectedNode.id, type: 'memory', position: selectedNode.position, data: selectedNode.data as MemoryNodeData }}
-            agentLabels={memoryAgentLabels(selectedNode.id)}
+            recipients={memoryRecipientSettings(selectedNode.id)}
             onChange={updateNodeData}
             onDelete={requestDeleteNode}
             onClose={() => setSelectedNodeId(null)}
@@ -2927,7 +2951,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       {memoryFactorNode && <MemoryFactorDialog
         key={memoryFactorNode.id}
         data={memoryFactorNode.data as MemoryNodeData}
-        agentLabels={memoryAgentLabels(memoryFactorNode.id)}
+        agentLabels={memoryRecipients(memoryFactorNode.id).map((agent) => String(agent.data.label || agent.id))}
         factors={factors}
         initialPath={connectorFactorChoice?.memoryPath}
         onClose={() => setMemoryFactorNodeId(null)}

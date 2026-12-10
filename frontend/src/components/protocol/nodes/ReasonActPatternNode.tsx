@@ -45,7 +45,7 @@ export function ReasonActPatternNode({
   // include_scratchpad is on; see nodeConfigIssues.ts's matching check.
   const warnings: string[] = []
   if (data.config.max_iterations == null) warnings.push('Max iterations is required')
-  if (data.config.include_scratchpad && data.config.scratchpad_window == null) warnings.push('Scratchpad window is required')
+  if (data.config.include_scratchpad && data.config.scratchpad_window == null) warnings.push('Enter a recent-turn limit')
   // The cap is set, but lower than the driven agent's own wiring needs
   // (lib/reasonActIterations.ts; computed in ProtocolCanvas.tsx because it
   // depends on the AGENT's connectors, not this node's config). A warning

@@ -2,6 +2,7 @@ import { Repeat2, Split, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { nodeAccent } from '@/lib/nodeAccent'
 import { isUnderIterated } from '@/lib/reasonActIterations'
+import { observationFormatLabels, observationFormats } from '@/lib/reasonActSettings'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -11,7 +12,6 @@ import { Switch } from '@/components/ui/switch'
 import { NodeInspectorDialog } from './NodeInspectorDialog'
 import type { ReasonActPatternConfig, ReasonActPatternNodeData, ProtocolNode } from '@/types/protocols'
 
-const OBSERVATION_FORMATS = ['raw', 'summarized'] as const
 const ACCENT = nodeAccent('pattern_reason_act')
 
 // Fields mirror Motoro's own ReasonActPattern.configuration_schema
@@ -61,7 +61,8 @@ export function ReasonActPatternNodeInspector({
 
   const missingFields: string[] = []
   if (config.max_iterations == null) missingFields.push('Max iterations')
-  if (config.include_scratchpad && config.scratchpad_window == null) missingFields.push('Scratchpad window')
+  const recentTurnsEnabled = config.include_scratchpad ?? true
+  if (recentTurnsEnabled && config.scratchpad_window == null) missingFields.push('Recent turns')
 
   function requestClose() {
     if (missingFields.length > 0) {
@@ -85,13 +86,13 @@ export function ReasonActPatternNodeInspector({
       title={
         <>
           <Repeat2 className="size-5" style={{ color: ACCENT }} />
-          <h2 className="text-lg font-semibold">{data.label || 'Reason + Act'}</h2>
+          <DialogTitle className="text-lg font-semibold">{data.label || 'Reason + Act'}</DialogTitle>
         </>
       }
       onClose={requestClose}
     >
       <div className="rounded-lg border px-3 py-2"><p className="text-xs text-muted-foreground"><span className="font-medium text-chart-2">Make factor</span> has moved to the node toolbar. Hover over the Pattern node and click the <Split className="inline size-3 align-text-bottom text-chart-2" aria-hidden="true" /> icon. <span className="ml-4 inline-flex flex-col gap-1 align-middle"><span className="text-[10px]">Toolbar preview</span><span role="img" aria-label="Node toolbar preview: swap pattern and Make factor (the branching icon on the right)" className="inline-flex items-center gap-3"><RefreshCw className="size-3" /><Split className="size-3 text-chart-2" /></span></span></p></div>
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4">
         <div className="space-y-1.5">
           <Label htmlFor="reason-act-max-iterations" className="flex items-center gap-1.5">
             Max iterations
@@ -119,53 +120,59 @@ export function ReasonActPatternNodeInspector({
             </p>
           )}
         </div>
-        <div className="space-y-1.5">
-          <Label className="flex items-center gap-1.5">
-            Observation format
-          </Label>
-          <Select value={config.observation_format} onValueChange={(value) => patchConfig({ observation_format: value as 'raw' | 'summarized' })}>
-            <SelectTrigger className="w-full">
-              <SelectValue>{(value: string) => value}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {OBSERVATION_FORMATS.map((format) => (
-                <SelectItem key={format} value={format}>
-                  {format}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
       </div>
 
-      <div className="flex w-full items-center justify-between rounded-lg border px-3 py-2">
-        <div>
-          <Label htmlFor="reason-act-scratchpad" className="flex items-center gap-1.5">
-            Include scratchpad
-          </Label>
-          <p className="text-xs text-muted-foreground">Carries a running record of prior reasoning/observations into each iteration.</p>
-        </div>
-        <Switch
-          id="reason-act-scratchpad"
-          checked={config.include_scratchpad}
-          onCheckedChange={(checked) => patchConfig({ include_scratchpad: checked })}
-        />
-      </div>
-
-      {config.include_scratchpad && (
+      <section aria-labelledby="reason-act-recent-turns-label" className="space-y-3 rounded-lg border px-3 py-3">
         <div className="space-y-1.5">
-          <Label htmlFor="reason-act-scratchpad-window" className="flex items-center gap-1.5">
-            Scratchpad window
-          </Label>
-          <Input
+          <Label id="reason-act-recent-turns-label" htmlFor="reason-act-scratchpad-window">Recent turns</Label>
+          <p id="reason-act-recent-turns-description" className="text-xs text-muted-foreground">
+            {recentTurnsEnabled ? 'How many of the Agent’s latest turns and tool results stay visible to the model.' : 'Recent turns are off. Turn them on in Advanced to keep prior tool results available.'}
+          </p>
+          {recentTurnsEnabled && <Input
             id="reason-act-scratchpad-window"
+            aria-describedby="reason-act-recent-turns-description"
             type="number"
             min="1"
             value={config.scratchpad_window ?? ''}
             onChange={(e) => patchConfig({ scratchpad_window: e.target.value === '' ? null : Number(e.target.value) })}
-          />
+          />}
         </div>
-      )}
+        <details className="border-t pt-2">
+          <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
+          <div className="mt-3 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <Label htmlFor="reason-act-scratchpad">Keep recent turns</Label>
+                <p id="reason-act-keep-turns-description" className="text-xs text-muted-foreground">
+                  Memory requires recent turns. Turning them off removes earlier tool results from later model calls and can cause repeated calls.
+                </p>
+              </div>
+              <Switch
+                id="reason-act-scratchpad"
+                aria-describedby="reason-act-keep-turns-description"
+                checked={recentTurnsEnabled}
+                onCheckedChange={(checked) => patchConfig({ include_scratchpad: checked })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label id="reason-act-tool-result-detail">Tool result detail</Label>
+              <Select value={config.observation_format ?? 'raw'} onValueChange={(value) => {
+                if (value) patchConfig({ observation_format: value })
+              }}>
+                <SelectTrigger aria-labelledby="reason-act-tool-result-detail" className="w-full">
+                  <SelectValue>{(value: ReasonActPatternConfig['observation_format']) => observationFormatLabels[value]}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {observationFormats.map((format) => (
+                    <SelectItem key={format} value={format}>{observationFormatLabels[format]}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">Truncated keeps the beginning of long tool results, up to the server’s character limit.</p>
+            </div>
+          </div>
+        </details>
+      </section>
 
       <Dialog open={pendingCloseWarning} onOpenChange={(open) => !open && setPendingCloseWarning(false)}>
         <DialogContent showCloseButton={false} className="sm:max-w-md">

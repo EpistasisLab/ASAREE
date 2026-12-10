@@ -353,12 +353,20 @@ describe('ProtocolCanvas connector adds', () => {
     await user.click(memory.getByRole('button', { name: 'Reason + Act settings for Writer' }))
 
     const pattern = within(await screen.findByRole('dialog', { name: 'Writer pattern' }))
-    expect(pattern.getByRole('spinbutton', { name: 'Recent turns' })).toHaveValue(5)
-    expect(pattern.getByText('Advanced').closest('details')).not.toHaveAttribute('open')
-    await user.click(pattern.getByText('Advanced'))
-    expect(pattern.getByRole('switch', { name: 'Keep recent turns' })).toBeChecked()
-    expect(pattern.queryByRole('combobox', { name: 'Tool result detail' })).not.toBeInTheDocument()
-    fireEvent.change(pattern.getByRole('spinbutton', { name: 'Recent turns' }), { target: { value: '6' } })
+    const advanced = pattern.getByText('Advanced')
+    const details = advanced.closest('details')!
+    expect(details).not.toHaveAttribute('open')
+    await user.click(advanced)
+    const settings = within(details)
+    const keepRecentTurns = settings.getByRole('switch', { name: 'Keep recent turns' })
+    expect(keepRecentTurns).toBeChecked()
+    expect(settings.getByRole('spinbutton', { name: 'Recent turns' })).toHaveValue(5)
+    expect(settings.queryByRole('combobox', { name: 'Tool result detail' })).not.toBeInTheDocument()
+    fireEvent.change(settings.getByRole('spinbutton', { name: 'Recent turns' }), { target: { value: '6' } })
+    await user.click(keepRecentTurns)
+    expect(settings.queryByRole('spinbutton', { name: 'Recent turns' })).not.toBeInTheDocument()
+    await user.click(keepRecentTurns)
+    expect(settings.getByRole('spinbutton', { name: 'Recent turns' })).toHaveValue(6)
     await waitFor(() => {
       const persisted = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))
       expect(persisted?.nodes.find((node) => node.id === 'writer-pattern')?.data.config).toMatchObject({

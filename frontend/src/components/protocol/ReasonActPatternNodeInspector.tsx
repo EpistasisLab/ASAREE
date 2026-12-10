@@ -120,39 +120,39 @@ export function ReasonActPatternNodeInspector({
         </div>
       </div>
 
-      <section aria-labelledby="reason-act-recent-turns-label" className="space-y-3 rounded-lg border px-3 py-3">
-        <div className="space-y-1.5">
-          <Label id="reason-act-recent-turns-label" htmlFor="reason-act-scratchpad-window">Recent turns</Label>
-          <p id="reason-act-recent-turns-description" className="text-xs text-muted-foreground">
-            {recentTurnsEnabled ? 'How many of the Agent’s latest turns and full tool results stay visible to the model.' : 'Recent turns are off. Turn them on in Advanced to keep prior tool results available.'}
-          </p>
-          {recentTurnsEnabled && <Input
-            id="reason-act-scratchpad-window"
-            aria-describedby="reason-act-recent-turns-description"
-            type="number"
-            min="1"
-            value={config.scratchpad_window ?? ''}
-            onChange={(e) => patchConfig({ scratchpad_window: e.target.value === '' ? null : Number(e.target.value) })}
-          />}
+      <details className="rounded-lg border px-3 py-3">
+        <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
+        <div className="mt-3 flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <Label htmlFor="reason-act-scratchpad">Keep recent turns</Label>
+            <p id="reason-act-keep-turns-description" className="text-xs text-muted-foreground">
+              Memory requires recent turns. Turning them off removes earlier tool results from later model calls and can cause repeated calls.
+            </p>
+          </div>
+          <Switch
+            id="reason-act-scratchpad"
+            aria-describedby="reason-act-keep-turns-description"
+            checked={recentTurnsEnabled}
+            onCheckedChange={(checked) => patchConfig({ include_scratchpad: checked })}
+          />
         </div>
-        <details className="border-t pt-2">
-          <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
-          <div className="mt-3 flex items-start justify-between gap-3">
-            <div className="space-y-1">
-              <Label htmlFor="reason-act-scratchpad">Keep recent turns</Label>
-              <p id="reason-act-keep-turns-description" className="text-xs text-muted-foreground">
-                Memory requires recent turns. Turning them off removes earlier tool results from later model calls and can cause repeated calls.
-              </p>
-            </div>
-            <Switch
-              id="reason-act-scratchpad"
-              aria-describedby="reason-act-keep-turns-description"
-              checked={recentTurnsEnabled}
-              onCheckedChange={(checked) => patchConfig({ include_scratchpad: checked })}
+        {recentTurnsEnabled && (
+          <div className="mt-3 space-y-1.5">
+            <Label htmlFor="reason-act-scratchpad-window">Recent turns</Label>
+            <p id="reason-act-recent-turns-description" className="text-xs text-muted-foreground">
+              How many of the Agent’s latest turns and full tool results stay visible to the model.
+            </p>
+            <Input
+              id="reason-act-scratchpad-window"
+              aria-describedby="reason-act-recent-turns-description"
+              type="number"
+              min="1"
+              value={config.scratchpad_window ?? ''}
+              onChange={(e) => patchConfig({ scratchpad_window: e.target.value === '' ? null : Number(e.target.value) })}
             />
           </div>
-        </details>
-      </section>
+        )}
+      </details>
 
       <Dialog open={pendingCloseWarning} onOpenChange={(open) => !open && setPendingCloseWarning(false)}>
         <DialogContent showCloseButton={false} className="sm:max-w-md">

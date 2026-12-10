@@ -771,7 +771,11 @@ function StandardFactorEditorDialog({
                       : 'No matching fields.'}
                   </p>
                 )}
-                {fieldGroups.map((group) => <details key={`${group.id}:${!!search.trim()}:${canvasAgentCount < 2}`} open={canvasAgentCount < 2 || !!search.trim()} className={PICKER_GROUP_CLASSNAME}>
+                {fieldGroups.map((group) => <details
+                  key={`${group.id}:${!!search.trim()}:${canvasAgentCount < 2}`}
+                  open={canvasAgentCount < 2 || !!search.trim() || group.connectors.some((connector) => connector.label === 'Memory')}
+                  className={PICKER_GROUP_CLASSNAME}
+                >
                   <summary className="cursor-pointer rounded-t-md bg-muted/30 px-3 py-2 text-sm font-semibold">{group.label}<span className="ml-2 text-xs font-normal text-muted-foreground">{group.connectors.reduce((count, connector) => count + connector.components.reduce((total, component) => total + component.fields.length, 0), 0)} options</span></summary>
                   <div className="space-y-3 p-2">{group.connectors.map((connector) => <section key={connector.label} aria-label={`${group.label} › ${connector.label}`}>
                     <h3 className="px-2 py-1 text-sm font-medium text-primary">{connector.label}</h3>

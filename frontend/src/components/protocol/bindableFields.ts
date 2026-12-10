@@ -589,7 +589,8 @@ export function factorCreationFields(nodes: Node[], edges: Edge[], editingBindin
     const node = nodes.find((candidate) => candidate.id === field.nodeId)!
     const kind = field.connectorFactor?.kind ?? node.type ?? 'node'
     const agentKinds = ['agent', 'sub_agent']
-    const targets = nodes.filter((candidate) => agentKinds.includes(candidate.type ?? '') && edges.some((edge) => edge.source === node.id && edge.target === candidate.id))
+    const targets = nodes.filter((candidate) => agentKinds.includes(candidate.type ?? '') && edges.some((edge) =>
+      edge.source === node.id && edge.target === candidate.id && (kind !== 'memory' || edge.targetHandle === 'memory')))
     const owner = field.connectorFactor?.kind === 'sub_agent' && field.connectorFactor.mode === 'boolean' ? targets.length === 1 ? targets[0] : undefined : agentKinds.includes(node.type ?? '') ? node : targets.length === 1 ? targets[0] : undefined
     const category = field.connectorFactor?.kind === 'script' ? 'Scripts' : field.connectorFactor?.kind === 'tool' ? 'Tools' : field.connectorFactor?.kind === 'sub_agent' ? 'Sub-Agents'
       : field.connectorFactor?.kind === 'persona' ? 'Personas'
@@ -608,12 +609,15 @@ export function factorCreationFields(nodes: Node[], edges: Edge[], editingBindin
       ? factorScopeLabel(graph, field.connectorFactor.nodeId, field.connectorFactor.kind as SharedFactorKind) : undefined
     const sharedRecipients = sharedScope && field.connectorFactor
       ? sharedFactorGroup(graph, field.connectorFactor.nodeId, field.connectorFactor.kind as SharedFactorKind).recipients.map((node) => node.id).sort() : []
-    const sharedScopeId = sharedRecipients.length === 1 ? sharedRecipients[0] : sharedRecipients.length ? `shared:${sharedRecipients.join(',')}` : undefined
+    const sharedMemoryTargets = kind === 'memory' && targets.length > 1 ? targets : []
+    const recipientIds = sharedMemoryTargets.length ? sharedMemoryTargets.map((target) => target.id).sort() : sharedRecipients
+    const sharedScopeId = recipientIds.length === 1 ? recipientIds[0] : recipientIds.length ? `shared:${recipientIds.join(',')}` : undefined
+    const sharedMemoryScope = sharedMemoryTargets.map((target) => String(target.data.label || target.id)).sort((a, b) => a.localeCompare(b)).join(', ')
     return {
       ...field,
       pickerGroup: {
         id: sharedScopeId ?? owner?.id ?? 'shared-unconnected',
-        label: sharedScope || (owner ? String(owner.data.label || 'Agent') : 'Shared or unconnected components'),
+        label: sharedScope || sharedMemoryScope || (owner ? String(owner.data.label || 'Agent') : 'Shared or unconnected components'),
         category,
         componentId: field.connectorFactor?.kind === 'pattern' ? field.connectorFactor.nodeId : connectorChoice ? `${field.nodeId}:${kind}` : node.id,
         componentLabel: field.connectorFactor?.kind === 'pattern' ? String(nodes.find((node) => node.id === field.connectorFactor?.nodeId)?.data.label || 'Pattern') : connectorChoice ? `${category} in this group` : String(node.data.label || kind),

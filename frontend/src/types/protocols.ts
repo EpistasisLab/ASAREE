@@ -207,6 +207,12 @@ export interface TestRunResourceUsage {
   cost_usd: number | null
 }
 
+export interface SavedMemory {
+  node_id: string
+  node_label: string
+  contributions: { agent_run_id: string; agent_label: string; text: string }[]
+}
+
 export interface TestRun {
   dataset_row?: DatasetRowSnapshot | null
   id: string
@@ -218,6 +224,7 @@ export interface TestRun {
   updated_at: string
   observations: MetricObservation[]
   artifacts: EvaluationArtifact[]
+  memories?: SavedMemory[]
   conversation: Conversation | null
   tested_published_revision: { id: string; number: number; published_at: string } | null
   freshness: { out_of_date: boolean; reasons: Array<'canvas' | 'measurement_plan'> }

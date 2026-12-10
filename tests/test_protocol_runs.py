@@ -15,6 +15,7 @@ import asaree.api.protocols as protocol_api
 import asaree.models.dataset  # noqa: F401 -- registers registered_datasets for experiments' FK
 import asaree.models.experiment  # noqa: F401 -- registers research_experiments for protocols' FK
 from asaree.models.database import dispose_engine, get_session
+from asaree.models.protocol_run import ProtocolRunMemory
 from asaree.models.user import User
 from asaree.services.experiment_run_results import summarize_experiment_run_results
 from asaree.services.experiments import create_experiment, delete_experiment
@@ -366,7 +367,10 @@ async def test_test_run_public_api_exposes_live_evidence_resources_and_freshness
             name="test-run-evidence-protocol",
             owner_id=owner_id,
             experiment_id=experiment.id,
-            graph={"nodes": [{"id": "agent-1", "type": "agent", "data": {"label": "Analyst"}}], "edges": []},
+            graph={"nodes": [
+                {"id": "agent-1", "type": "agent", "data": {"label": "Analyst"}},
+                {"id": "memory-1", "type": "memory", "data": {"label": "Analysis notes"}},
+            ], "edges": []},
         )
         revision = await publish_protocol(db, protocol)
         response = await protocol_api.create_test_run_endpoint(protocol.id, owner, db)
@@ -377,6 +381,17 @@ async def test_test_run_public_api_exposes_live_evidence_resources_and_freshness
         run.completed_at = datetime(2026, 1, 1, 0, 0, 8, tzinfo=UTC)
         run.node_runs = {"agent-1": {"status": "completed", "output_text": "done"}}
         run.conversation = {"state": "completed", "entry_agent_id": "agent-1", "messages": []}
+        db.add(ProtocolRunMemory(
+            protocol_run_id=run.id,
+            memory_node_id="memory-1",
+            preset="summary",
+            contributions=[{
+                "agent_node_id": "agent-1",
+                "agent_run_id": "agent-run",
+                "agent_label": "agent-1",
+                "text": "Found the reference data.",
+            }],
+        ))
         run.attempt_result = {
             **(run.attempt_result or {}),
             "measurement": {
@@ -409,6 +424,13 @@ async def test_test_run_public_api_exposes_live_evidence_resources_and_freshness
 
         latest = await protocol_api.get_latest_test_run_endpoint(protocol.id, owner, db)
         assert latest.conversation == run.conversation
+        assert latest.memories == [{
+            "node_id": "memory-1",
+            "node_label": "Analysis notes",
+            "contributions": [{
+                "agent_run_id": "agent-run", "agent_label": "Analyst", "text": "Found the reference data.",
+            }],
+        }]
         assert latest.tested_published_revision is not None
         assert latest.tested_published_revision.model_dump() == {
             "id": revision.id,
@@ -428,6 +450,7 @@ async def test_test_run_public_api_exposes_live_evidence_resources_and_freshness
         stale = await protocol_api.get_latest_test_run_endpoint(protocol.id, owner, db)
         assert stale.freshness.out_of_date is True
         assert stale.freshness.reasons == ["canvas", "measurement_plan"]
+        assert stale.memories == latest.memories
 
         await delete_protocol(db, protocol.id)
         await delete_experiment(db, experiment.id)

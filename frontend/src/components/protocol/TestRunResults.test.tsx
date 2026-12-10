@@ -37,6 +37,26 @@ function testRun(overrides: Partial<TestRun> = {}): TestRun {
 }
 
 describe('TestRunResults', () => {
+  it('shows saved contributions under the Memory and Agent names from the tested run', () => {
+    render(<TestRunResults run={testRun({
+      memories: [
+        {
+          node_id: 'memory-1', node_label: 'Published notes',
+          contributions: [{ agent_run_id: 'agent-run-id', agent_label: 'Published Analyst', text: 'Found the baseline.' }],
+        },
+        { node_id: 'memory-2', node_label: 'Spare notes', contributions: [] },
+      ],
+    })} nodeNames={new Map([['memory-1', 'Draft notes'], ['agent-1', 'Draft Analyst']])} onClose={vi.fn()} />)
+
+    const memory = screen.getByRole('region', { name: 'Memory' })
+    fireEvent.click(within(memory).getByText('Published notes'))
+    expect(within(memory).getByText('Published Analyst')).toBeVisible()
+    expect(within(memory).getByText('Found the baseline.')).toBeVisible()
+    expect(memory).not.toHaveTextContent(/memory-1|agent-run-id|Draft/)
+    fireEvent.click(within(memory).getByText('Spare notes'))
+    expect(within(memory).getByText('No contributions recorded.')).toBeVisible()
+  })
+
   it('distinguishes bypassed nodes from completed execution', () => {
     render(<TestRunResults run={testRun({
       status: 'completed',

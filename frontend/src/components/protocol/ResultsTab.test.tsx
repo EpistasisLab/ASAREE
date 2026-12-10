@@ -617,6 +617,39 @@ describe('bounded Results reads', () => {
     expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument()
   })
 
+  it('shows saved Memory for the selected Attempt with readable names', async () => {
+    const current = { run_id: 'run-1', status: 'completed', created_at: '2026-01-01T00:00:00Z',
+      completed_at: null, error: null, current: true, result: {}, usage: null }
+    vi.mocked(experimentsApi.listExecutionAttempts).mockResolvedValue({
+      slot, items: [current, { ...current, run_id: 'run-0', current: false }], next_cursor: null,
+    })
+    vi.mocked(experimentsApi.getExecutionAttempt).mockImplementation(async (_experiment, runId) => ({
+      ...detail, run_id: runId, memories: [{
+        node_id: 'memory-internal-id',
+        node_label: 'Research notes',
+        contributions: [{
+          agent_run_id: 'agent-run-internal-id',
+          agent_label: 'Researcher',
+          text: runId === current.run_id ? 'Current finding' : 'Prior finding',
+        }],
+      }],
+    }))
+    mount(<ResultsInspectorPanel experimentId="experiment" experiment={experiment}
+      selection={{ type: 'execution', slotId: 'slot-1', scope: { protocol_revision_id: 'v1' } }} onClose={vi.fn()} />)
+
+    const memory = await screen.findByRole('region', { name: 'Memory' })
+    fireEvent.click(within(memory).getByText('Research notes'))
+    expect(within(memory).getByText('Researcher')).toBeVisible()
+    expect(within(memory).getByText('Current finding')).toBeVisible()
+    expect(memory).not.toHaveTextContent(/internal-id|Prior finding/)
+
+    fireEvent.click(screen.getByRole('button', { name: /completed · prior/ }))
+    const priorMemory = await screen.findByRole('region', { name: 'Memory' })
+    fireEvent.click(within(priorMemory).getByText('Research notes'))
+    expect(within(priorMemory).getByText('Prior finding')).toBeVisible()
+    expect(priorMemory).not.toHaveTextContent('Current finding')
+  })
+
   it('preserves row pages on refresh and resets them when the source count becomes available', async () => {
     vi.mocked(experimentsApi.getExecutionSummary).mockResolvedValue({ ...summary, unit: 'row' })
     vi.mocked(experimentsApi.listExecutions).mockImplementation(async (_id, _scope, params) => ({

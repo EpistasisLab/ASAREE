@@ -30,6 +30,7 @@ from asaree.services.experiment_measurements import (
     blocking_measurement_plan_issues,
     validate_experiment_measurement_plan,
 )
+from asaree.services.experiment_run_results import _node_labels
 from asaree.services.experiment_versions import publication_matches_experiment, version_design_spec
 from asaree.services.experiments import get_experiment
 from asaree.services.factor_bindings import validate_factor_bindings
@@ -49,7 +50,7 @@ from asaree.services.protocol_execution import (
     validate_stage_plan,
 )
 from asaree.services.protocol_graph_schema import normalize_protocol_graph
-from asaree.services.protocol_memory import memory_preview_factor_values
+from asaree.services.protocol_memory import SavedMemory, list_saved_memory, memory_preview_factor_values
 from asaree.services.protocol_revisions import (
     get_published_revision,
     get_revision,
@@ -199,6 +200,7 @@ class TestRunResponse(BaseModel):
     updated_at: datetime
     observations: list[dict[str, Any]]
     artifacts: list[dict[str, Any]]
+    memories: list[SavedMemory] = Field(default_factory=list)
     conversation: dict[str, Any] | None
     tested_published_revision: TestedPublishedRevisionResponse | None
     freshness: TestRunFreshnessResponse
@@ -220,6 +222,7 @@ async def _test_run_response(db: DbSession, run: Any, protocol: Any, experiment:
         updated_at=run.updated_at,
         observations=result.observations,
         artifacts=result.artifacts,
+        memories=await list_saved_memory(db, run.id, _node_labels(tested_revision.graph if tested_revision else None)),
         conversation=run.conversation,
         tested_published_revision=(
             {

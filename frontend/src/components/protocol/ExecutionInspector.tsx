@@ -19,6 +19,7 @@ import { ExecutionRows } from './ExecutionBrowser'
 import { formatUsageValue, runtimeUsageMetricKeys, usageMetricLabels, type UsageMetric } from '@/lib/resultUsage'
 import { ResultsInspectorSplit } from './ResultsInspectorSplit'
 import { ReplicateUsageDistribution } from './ReplicateUsageDistribution'
+import { SavedMemoryPanel } from './SavedMemoryPanel'
 
 const usageMetricIcons = { total_tokens: Coins, cost_usd: CircleDollarSign, duration_seconds: Clock3 }
 const usageMetricOrder: string[] = ['total_tokens', 'cost_usd', 'duration_seconds']
@@ -141,6 +142,7 @@ function SlotInspector({ experimentId, slotId, scope, onClose, onBackToCell, onS
     {(history.isPending || detail.isPending && !!runId) && <Skeleton className="my-3 h-32" />}
     {(history.error || detail.error) && <p role="alert" className="text-xs text-destructive">{history.error?.message ?? detail.error?.message}</p>}
     {slot && detail.data && <div className="mt-3"><ReplicateResultDetail replicate={attemptAsReplicate(slot, detail.data)} metricKeys={Object.keys(summary.data?.metric_types ?? {})} metricTypes={summary.data?.metric_types ?? {}} metricLabels={summary.data?.metric_labels} usageMetricKeys={usageMetricKeys} executionContext={{ experimentId, runId: detail.data.run_id, scope }} />
+      <SavedMemoryPanel key={detail.data.run_id} memories={detail.data.memories} />
       <Button size="xs" variant="outline" className="my-3" onClick={() => setEvidenceOpen(value => !value)}>{evidenceOpen ? 'Hide recorded JSON' : 'View complete recorded JSON'}</Button>
       {evidenceOpen && runId && <RecordedEvidence key={runId} experimentId={experimentId} runId={runId} scope={scope} />}
       <Button size="xs" variant="outline" className="my-3" onClick={() => setConversationOpen(value => !value)}>{conversationOpen ? 'Hide conversation' : 'View conversation'}</Button>

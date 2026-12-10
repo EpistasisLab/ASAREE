@@ -17,6 +17,7 @@ from typing import Any, Literal, TypedDict, cast
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from asaree.models.database import get_session
 from asaree.models.protocol_run import ProtocolRunMemory
@@ -32,6 +33,47 @@ class Contribution(TypedDict):
     agent_run_id: str
     agent_label: str
     text: str
+
+
+class SavedContribution(TypedDict):
+    agent_run_id: str
+    agent_label: str
+    text: str
+
+
+class SavedMemory(TypedDict):
+    node_id: str
+    node_label: str
+    contributions: list[SavedContribution]
+
+
+async def list_saved_memory(
+    db: AsyncSession, attempt_id: uuid.UUID, node_labels: dict[str, str],
+) -> list[SavedMemory]:
+    """Project saved contributions for an Attempt already verified by the caller."""
+    rows = await db.scalars(
+        select(ProtocolRunMemory)
+        .where(ProtocolRunMemory.protocol_run_id == attempt_id)
+        .order_by(ProtocolRunMemory.memory_node_id)
+    )
+    memories: list[SavedMemory] = []
+    for row in rows:
+        node_label = node_labels.get(row.memory_node_id)
+        contributions: list[SavedContribution] = []
+        for entry in cast("list[Contribution]", row.contributions):
+            agent_node_id = entry["agent_node_id"]
+            agent_label = node_labels.get(agent_node_id) or entry["agent_label"].strip()
+            contributions.append({
+                "agent_run_id": entry["agent_run_id"],
+                "agent_label": agent_label if agent_label and agent_label != agent_node_id else "Agent",
+                "text": entry["text"],
+            })
+        memories.append({
+            "node_id": row.memory_node_id,
+            "node_label": node_label if node_label and node_label != row.memory_node_id else "Memory",
+            "contributions": contributions,
+        })
+    return sorted(memories, key=lambda memory: memory["node_label"].casefold())
 
 
 @dataclass(frozen=True)

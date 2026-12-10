@@ -8,6 +8,7 @@ import { TERMINAL_RUN_STATUSES, nodeRunBadge } from '@/lib/protocolRun'
 import type { EvaluationArtifact, MetricObservation } from '@/types/experiments'
 import type { TestRun, TestRunResourceUsage } from '@/types/protocols'
 import { ConversationTranscript } from './ConversationTranscript'
+import { SavedMemoryPanel } from './SavedMemoryPanel'
 import { useDraggableOverlay } from './useDraggableOverlay'
 
 function outcomeLabel(run: TestRun): string {
@@ -203,6 +204,7 @@ export function TestRunResults({
           </section>
         )}
 
+        <SavedMemoryPanel key={run.id} memories={run.memories} />
         {run.conversation && <ConversationTranscript conversation={run.conversation} agentNames={nodeNames} />}
         {run.observations.length > 0 ? (
           <section className="space-y-2"><h3 className="text-sm font-medium">Metric observations</h3><div className="grid gap-2 sm:grid-cols-2">{run.observations.map((item) => <ObservationCard key={item.metric_id} observation={item} artifacts={run.artifacts} />)}</div></section>

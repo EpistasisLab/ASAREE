@@ -253,7 +253,7 @@ requires-dist = [
     { name = "bcrypt", specifier = ">=4.2.0" },
     { name = "email-validator", specifier = ">=2.2.0" },
     { name = "fastapi", specifier = ">=0.121.0" },
-    { name = "motoro", git = "https://github.com/EpistasisLab/motoro.git?tag=v0.16.0" },
+    { name = "motoro", git = "https://github.com/EpistasisLab/motoro.git?tag=v0.17.0" },
     { name = "pandas", specifier = ">=2.2.0" },
     { name = "pyarrow", specifier = ">=18.0.0" },
     { name = "pydantic", specifier = ">=2.10.0" },
@@ -1878,8 +1878,8 @@ wheels = [
 
 [[package]]
 name = "motoro"
-version = "0.16.0"
-source = { git = "https://github.com/EpistasisLab/motoro.git?tag=v0.16.0#07d3849f6e6f3fd80590629ca3ca249415a3a27a" }
+version = "0.17.0"
+source = { git = "https://github.com/EpistasisLab/motoro.git?tag=v0.17.0#de68de7017e65a34b4982a036d9334528fe7e59a" }
 dependencies = [
     { name = "alembic" },
     { name = "asyncpg" },

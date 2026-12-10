@@ -593,19 +593,15 @@ export function defaultLocalModelNodeData(label = 'Local'): ModelNodeData {
   return { label, config: { provider: 'local', model: '', temperature: null, effort: null, max_tokens: 128000 } }
 }
 
-// A "Memory" node -- visual/validation scaffolding only for now. Wiring one
-// into an Agent's Memory connector is accepted by the graph (validated the
-// same way Model/Tool connectors are) but has NO effect on execution yet --
-// porting Motoro's actual episodic-memory service (already built,
-// Postgres+pgvector-backed, just not yet invoked anywhere in ASAREE's own
-// execution path) is an explicit, deliberate follow-up, not this phase.
+export type MemoryPreset = 'short_summary' | 'summary'
+export type MemoryBehavior = 'scratchpad_only' | 'rolling_summary' | 'rolling_summary_and_sharing'
+
 export interface MemoryNodeConfig {
-  name: string
-  // Absent means enabled, matching `active`'s own convention (AgentNodeData)
-  // -- lets Memory be bound as a plain boolean factor. No runtime effect yet
-  // (Memory execution isn't implemented at all), same "framework now,
-  // backing later" status as the rest of this node type.
+  name?: string
   enabled?: boolean
+  // Legacy placeholder nodes have no preset until explicitly configured.
+  preset?: MemoryPreset
+  behavior?: MemoryBehavior
 }
 
 export interface MemoryNodeData {
@@ -619,7 +615,7 @@ export function defaultMemoryNodeData(label = 'Memory'): MemoryNodeData {
   return {
     label,
     config: {
-      name: label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'memory',
+      preset: 'short_summary',
       enabled: true,
     },
   }

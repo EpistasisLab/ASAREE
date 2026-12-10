@@ -36,9 +36,18 @@ from asaree_workspace_core import (
     dataset_slot,
     resolve_stage_plan,
 )
+from motoro.engine.runtime import AgentRunResult
 from motoro.mcp.registry import get_registry
 from motoro.models.run import RunStatus
-from motoro.runner import create_agent, create_run, execute_run, get_agent_by_name, get_run, update_agent
+from motoro.runner import (
+    ReasonActMemoryConfig,
+    create_agent,
+    create_run,
+    execute_run,
+    get_agent_by_name,
+    get_run,
+    update_agent,
+)
 from motoro.schemas.output import OutputEnvelope, parse_envelope
 from motoro.schemas.pattern import PatternConfig
 from motoro.security.prompt_injection import (
@@ -89,6 +98,13 @@ from asaree.services.indexed_row_source import BATCH_SIZE, IndexedRowSource, nex
 from asaree.services.knowledge_factors import knowledge_id, validate_knowledge_factors
 from asaree.services.model_config import build_model_config
 from asaree.services.persona_factors import validate_persona_factors
+from asaree.services.protocol_memory import (
+    MEMORY_BEHAVIOR_PATH,
+    initialize_memory,
+    publish_memory,
+    read_memory,
+    resolve_memory,
+)
 from asaree.services.protocol_revisions import get_revision
 from asaree.services.protocol_runs import (
     RERUN_ON_REQUEST_STATUSES,
@@ -1221,10 +1237,26 @@ def topological_order(
                 raise ProtocolValidationError(
                     f"Node {name!r} can have at most one Memory connection (found {len(memory_edges)})."
                 )
-            for edge in memory_edges:
+            if memory_edges:
+                edge = memory_edges[0]
                 memory_source = nodes.get(edge["source"])
                 if memory_source is None or memory_source.get("type") != "memory":
                     raise ProtocolValidationError(f"Node {name!r}'s Memory connection must come from a Memory node.")
+                bindings = (memory_source.get("data") or {}).get("factor_bindings") or {}
+                try:
+                    uses_memory = resolve_memory(graph, nid) is not None or MEMORY_BEHAVIOR_PATH in bindings
+                except ValueError as exc:
+                    raise ProtocolValidationError(f"Agent {name!r} has an invalid Memory behavior level.") from exc
+                if uses_memory:
+                    pattern = _resolve_pattern_config(graph, nid)
+                    params = (pattern.get("pattern_params") or {}).get("reason_act") or {}
+                    if (
+                        pattern.get("execution_pattern") not in (None, "reason_act")
+                        or params.get("include_scratchpad") is False
+                    ):
+                        raise ProtocolValidationError(
+                            f"Agent {name!r} requires Reason + Act with the scratchpad enabled to use Memory."
+                        )
             # Uncapped, like Skill and Knowledge above. It used to be capped
             # at one, on the assumption that an agent operates on "the"
             # dataset -- but comparing a model across several datasets, or
@@ -4118,7 +4150,8 @@ async def _execute_run_cancellable(
     timeout: float,
     available_agents: list[dict[str, Any]] | None = None,
     agent_messenger: Any = None,
-) -> None:
+    reason_act_memory: ReasonActMemoryConfig | None = None,
+) -> AgentRunResult:
     """Wraps Motoro's execute_run with the poller above, scoped to
     exactly this one run's lifetime -- shared by _run_agent_node and
     _run_critic rather than duplicating the poller's start/stop lifecycle in
@@ -4153,6 +4186,7 @@ async def _execute_run_cancellable(
                     cancel_event=cancel_event,
                     available_agents=available_agents or [],
                     agent_messenger=agent_messenger,
+                    reason_act_memory=reason_act_memory,
                 )
             )
             try:
@@ -4167,8 +4201,7 @@ async def _execute_run_cancellable(
                     # loop again rather than spin.
                     done, _ = await asyncio.wait({runner}, timeout=deadline.remaining())
                     if done:
-                        await runner  # re-raise whatever the run itself raised
-                        return
+                        return await runner
             finally:
                 if not runner.done():
                     runner.cancel()
@@ -4478,14 +4511,38 @@ async def _run_agent_node(
     )
     timeout = fields["max_run_duration_seconds"] or get_settings().worker_job_timeout_seconds
     try:
-        await _execute_run_cancellable(
+        memory = resolve_memory(graph, node["id"])
+        memory_config = None
+        if memory is not None:
+            async def shared_context() -> str | None:
+                return await read_memory(protocol_run_id, memory)
+
+            if memory.share_contributions:
+                await initialize_memory(protocol_run_id, memory)
+            memory_config = ReasonActMemoryConfig(
+                preset=memory.preset,
+                shared_context=shared_context if memory.share_contributions else None,
+                generate_contribution=memory.share_contributions,
+            )
+        result = await _execute_run_cancellable(
             run_id=run.id,
             protocol_run_id=protocol_run_id,
             available_tools=gather_run_tools(run),
             timeout=timeout,
             available_agents=available_agents,
             agent_messenger=agent_messenger,
+            reason_act_memory=memory_config,
         )
+        if (
+            memory is not None and memory.share_contributions and result.status == RunStatus.COMPLETED
+            and not result.error and result.memory_contribution
+        ):
+            await publish_memory(protocol_run_id, memory.node_id, {
+                "agent_node_id": node["id"],
+                "agent_run_id": str(run.id),
+                "agent_label": str((node.get("data") or {}).get("label") or node["id"]),
+                "text": result.memory_contribution,
+            })
     except TimeoutError:
         return None, f"run exceeded its {timeout}s execution budget", run.id, None
     except Exception as e:  # noqa: BLE001 -- same boundary reasoning as execute_run_task
@@ -4504,6 +4561,8 @@ async def _run_agent_node(
         return None, _AGENT_CANCELLED, run.id, None
     if finished.error:
         return None, finished.error, run.id, None
+    if memory is not None and result.error:
+        return None, result.error, run.id, None
     envelope = parse_envelope(finished.output)
     output_text = envelope.result if envelope is not None else (finished.output or "")
     # Merged into one fragment because both are node-run annotations on a run

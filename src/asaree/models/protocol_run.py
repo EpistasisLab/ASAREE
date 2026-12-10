@@ -13,11 +13,23 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from asaree.models.base import Base, TimestampMixin, generate_uuid
+
+
+class ProtocolRunMemory(Base):
+    __tablename__ = "protocol_run_memory"
+    __table_args__ = (CheckConstraint("preset IN ('short_summary', 'summary')", name="protocol_run_memory_preset"),)
+
+    protocol_run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("protocol_runs.id", ondelete="CASCADE"), primary_key=True,
+    )
+    memory_node_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    preset: Mapped[str] = mapped_column(String(16), nullable=False)
+    contributions: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
 
 
 class ProtocolRun(Base, TimestampMixin):

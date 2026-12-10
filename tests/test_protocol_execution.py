@@ -6,18 +6,23 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from motoro.runner import ReasonActMemoryConfig
 
 import asaree.models.dataset  # noqa: F401 -- registers registered_datasets for experiments' FK
 from asaree.models.database import dispose_engine, get_session
 from asaree.models.user import User
 from asaree.services import protocol_execution as pe
+from asaree.services import protocol_memory as pm
 from asaree.services.design_generation import generate_design_cells
 from asaree.services.experiments import create_experiment, delete_experiment
+from asaree.services.factor_bindings import validate_factor_bindings
 from asaree.services.factorial_cells import get_replicate, upsert_replicate
 from asaree.services.protocol_execution import (
     ProtocolValidationError,
@@ -2565,6 +2570,215 @@ def test_multiple_memory_connections_raises() -> None:
     }
     with pytest.raises(ProtocolValidationError, match="at most one Memory connection"):
         topological_order(graph)
+
+
+def test_memory_requires_an_explicit_legacy_preset_and_an_enabled_scratchpad() -> None:
+    agent, model_edge = _agent_with_llm("a")
+    memory, pattern = _memory_node(), _pattern_node()
+    pattern["data"]["config"]["include_scratchpad"] = False
+    graph = {
+        "nodes": [_llm_node(), agent, memory, pattern],
+        "edges": [model_edge, _memory_edge("memory", "a"), _pattern_edge("pattern", "a")],
+    }
+    topological_order(graph)
+    assert pm.resolve_memory(graph, "a") is None
+    memory["data"]["config"]["preset"] = "short_summary"
+    with pytest.raises(ProtocolValidationError, match="scratchpad enabled"):
+        topological_order(graph)
+    memory["data"]["config"]["enabled"] = False
+    topological_order(graph)
+    memory["data"]["config"]["behavior"] = "scratchpad_only"
+    memory["data"]["factor_bindings"] = {"config.behavior": "Behavior"}
+    with pytest.raises(ProtocolValidationError, match="scratchpad enabled"):
+        topological_order(graph)
+
+
+def test_memory_behavior_factor_requires_three_levels_and_valid_preview_values() -> None:
+    memory = _memory_node()
+    memory["data"]["config"] = {"preset": "summary", "behavior": "scratchpad_only"}
+    memory["data"]["factor_bindings"] = {"config.behavior": "Behavior"}
+    graph = {"nodes": [memory, _node("a", "agent")], "edges": [_memory_edge("memory", "a")]}
+    factor = {
+        "name": "Behavior",
+        "level_type": "string",
+        "levels": ["scratchpad_only", "rolling_summary", "rolling_summary_and_sharing"],
+    }
+    validate_factor_bindings({"factors": [factor]}, graph)
+    for level in factor["levels"]:
+        assert pm.memory_preview_factor_values(graph, {"Behavior": level}) == {"Behavior": level}
+    with pytest.raises(ValueError, match="Invalid preview level"):
+        pm.memory_preview_factor_values(graph, {"Behavior": False})
+    with pytest.raises(ValueError, match="all three"):
+        validate_factor_bindings({"factors": [{**factor, "levels": factor["levels"][:2]}]}, graph)
+    memory["data"]["factor_bindings"]["config.preset"] = "Preset"
+    with pytest.raises(ValueError, match="only Memory factor"):
+        validate_factor_bindings({"factors": [factor]}, graph)
+
+
+@pytest.mark.asyncio
+async def test_agent_memory_uses_the_factor_and_attempt_in_the_normal_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a, b = _node("a", "agent", label="Researcher"), _node("b", "agent", label="Reviewer")
+    memory = _memory_node()
+    memory["data"]["config"] = {"preset": "short_summary", "enabled": True}
+    memory["data"]["factor_bindings"] = {"config.enabled": "Memory"}
+    graph = {"nodes": [a, b, memory], "edges": [_memory_edge("memory", "a"), _memory_edge("memory", "b")]}
+    observations: list[tuple[bool, str | None] | None] = []
+    notes: dict[tuple[uuid.UUID, str], list[pm.Contribution]] = {}
+
+    async def read(attempt_id, connection):
+        return pm.render_memory(notes.get((attempt_id, connection.node_id), []), connection.preset)
+
+    async def publish(attempt_id, memory_node_id, contribution):
+        notes.setdefault((attempt_id, memory_node_id), []).append(contribution)
+
+    async def execute(*, reason_act_memory=None, **_kwargs):
+        if reason_act_memory is None:
+            observations.append(None)
+        else:
+            assert isinstance(reason_act_memory, ReasonActMemoryConfig)
+            assert reason_act_memory.preset == "short_summary"
+            assert reason_act_memory.generate_contribution == (reason_act_memory.shared_context is not None)
+            shared = await reason_act_memory.shared_context() if reason_act_memory.shared_context else None
+            observations.append((reason_act_memory.generate_contribution, shared))
+        return SimpleNamespace(status="completed", error=None, memory_contribution="The units are kilograms.")
+
+    monkeypatch.setattr(pe, "_resolve_agent_fields", AsyncMock(return_value={
+        "tool_config": {}, "model_config": SimpleNamespace(model_dump=lambda **_: {}),
+        "max_run_duration_seconds": 10,
+    }))
+    monkeypatch.setattr(pe, "_baseline_graph_for_run", AsyncMock(return_value=graph))
+    monkeypatch.setattr(pe, "_sync_durable_agent", AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4())))
+    monkeypatch.setattr(pe, "create_run", AsyncMock(side_effect=lambda **_: SimpleNamespace(id=uuid.uuid4())))
+    monkeypatch.setattr(pe, "get_run", AsyncMock(return_value=SimpleNamespace(
+        status="completed", error=None, output="Public output without the finding.",
+    )))
+    monkeypatch.setattr(pe, "gather_run_tools", lambda _: [])
+    monkeypatch.setattr(pe, "_execute_run_cancellable", execute)
+    initialize = AsyncMock()
+    monkeypatch.setattr(pe, "initialize_memory", initialize)
+    monkeypatch.setattr(pe, "read_memory", read)
+    monkeypatch.setattr(pe, "publish_memory", publish)
+    protocol_id, owner_id, attempt_id, other_replicate_id, retry_id = (uuid.uuid4() for _ in range(5))
+
+    async def run(node, attempt, level):
+        _, error, _, _ = await pe._run_agent_node(
+            node, protocol_id=protocol_id, protocol_run_id=attempt, owner_id=owner_id,
+            user_input="Find the units", graph=apply_factor_bindings(graph, {"Memory": level}),
+            ambient_meta={"mode": "test"},
+        )
+        assert error is None
+
+    await run(a, attempt_id, True)
+    await run(b, attempt_id, True)
+    await run(a, other_replicate_id, True)
+    await run(b, retry_id, False)
+    assert (retry_id, "memory") not in notes
+    await run(b, retry_id, True)
+    assert observations == [(True, None), (True, "- Researcher: The units are kilograms."), (True, None), None,
+                            (True, None)]
+
+    observations.clear()
+    initialize.reset_mock()
+    memory["data"]["factor_bindings"] = {"config.behavior": "Memory"}
+    memory["data"]["config"]["behavior"] = "rolling_summary_and_sharing"
+    scratchpad_attempt, rolling_attempt, shared_attempt = (uuid.uuid4() for _ in range(3))
+    await run(a, scratchpad_attempt, "scratchpad_only")
+    await run(a, rolling_attempt, "rolling_summary")
+    await run(b, rolling_attempt, "rolling_summary")
+    initialize.assert_not_awaited()
+    assert (scratchpad_attempt, "memory") not in notes
+    assert (rolling_attempt, "memory") not in notes
+    await run(a, shared_attempt, "rolling_summary_and_sharing")
+    await run(b, shared_attempt, "rolling_summary_and_sharing")
+    assert observations == [None, (False, None), (False, None), (True, None),
+                            (True, "- Researcher: The units are kilograms.")]
+
+
+@pytest.mark.asyncio
+async def test_persisted_memory_is_isolated_between_same_cell_replicates_and_retries(owner_id: uuid.UUID) -> None:
+    memory = pm.MemoryConnection("shared-memory", "short_summary")
+    factors = {"Memory": True}
+    async with get_session() as db:
+        experiment = await create_experiment(db, name=f"memory-{uuid.uuid4().hex}", owner_id=owner_id)
+        experiment_id = experiment.id
+        protocol = await create_protocol(
+            db, name="Memory isolation", owner_id=owner_id, experiment_id=experiment_id,
+        )
+        protocol_id = protocol.id
+
+    try:
+        async with get_session() as db:
+            attempts = []
+            replicate_ids = []
+            cell_ids = set()
+            for index in (1, 2, 1):
+                label = f"same-cell__rep{index}"
+                replicate = await upsert_replicate(
+                    db, experiment_id=experiment_id, replicate_label=label, fields={"factor_values": factors},
+                )
+                replicate_ids.append(replicate.id)
+                cell_ids.add(replicate.cell_id)
+                attempt = await create_protocol_run(
+                    db, protocol_id=protocol_id, owner_id=owner_id, replicate_label=label,
+                    factor_values=factors, replicate_result_id=replicate.id,
+                )
+                attempts.append(attempt.id)
+            assert replicate_ids[0] == replicate_ids[2] != replicate_ids[1]
+            assert len(cell_ids) == 1
+
+        await asyncio.gather(*(pm.initialize_memory(attempt, memory) for attempt in attempts))
+        first, second, retry = attempts
+        note: pm.Contribution = {
+            "agent_label": "Researcher", "agent_node_id": "same-agent",
+            "agent_run_id": str(uuid.uuid4()), "text": "Only the first replicate saw kilograms.",
+        }
+        await pm.publish_memory(first, memory.node_id, note)
+        assert await pm.read_memory(first, memory) == "- Researcher: Only the first replicate saw kilograms."
+        assert await pm.read_memory(second, memory) is None
+        assert await pm.read_memory(retry, memory) is None
+
+        other = {**note, "agent_run_id": str(uuid.uuid4()), "text": "Only the second replicate saw liters."}
+        await pm.publish_memory(second, memory.node_id, other)
+        assert await pm.read_memory(second, memory) == "- Researcher: Only the second replicate saw liters."
+        assert await pm.read_memory(first, memory) == "- Researcher: Only the first replicate saw kilograms."
+        assert await pm.read_memory(retry, memory) is None
+    finally:
+        async with get_session() as db:
+            await delete_protocol(db, protocol_id)
+            await delete_experiment(db, experiment_id)
+
+
+@pytest.mark.asyncio
+async def test_parallel_memory_hides_staged_contributions_from_siblings(monkeypatch: pytest.MonkeyPatch) -> None:
+    @asynccontextmanager
+    async def session():
+        yield SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(contributions=[])))
+
+    monkeypatch.setattr(pm, "get_session", session)
+    attempt = uuid.uuid4()
+    memory = pm.MemoryConnection("memory", "short_summary")
+    ready = asyncio.Event()
+    contribution: pm.Contribution = {
+        "agent_label": "Peer", "agent_node_id": "peer", "agent_run_id": str(uuid.uuid4()), "text": "Kilograms.",
+    }
+
+    async def worker_with_peer():
+        with pm.stage_worker_memory(attempt) as staged:
+            await pm.publish_memory(attempt, memory.node_id, contribution)
+            ready.set()
+            assert await pm.read_memory(attempt, memory) == "- Peer: Kilograms."
+            assert await pm.read_memory(uuid.uuid4(), memory) is None
+            return staged
+
+    async def sibling():
+        with pm.stage_worker_memory(attempt) as staged:
+            await ready.wait()
+            assert await pm.read_memory(attempt, memory) is None
+            return staged
+
+    assert await asyncio.gather(worker_with_peer(), sibling()) == [[("memory", contribution)], []]
 
 
 def test_memory_connection_from_non_memory_source_raises() -> None:

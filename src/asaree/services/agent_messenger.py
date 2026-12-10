@@ -60,6 +60,7 @@ from asaree.services.protocol_execution import (
     _run_agent_node,
     resolve_available_agents,
 )
+from asaree.services.protocol_memory import Contribution, commit_memory, stage_worker_memory
 from asaree.services.protocol_runs import get_protocol_run, update_conversation, update_node_run
 from asaree.services.protocols import get_protocol
 
@@ -1028,7 +1029,14 @@ async def execute_supervisor_architecture(
         # gather, not a TaskGroup: one worker raising must not cancel its
         # siblings, and _turn already turns an agent failure into a run dict, so
         # anything that reaches here is infrastructure and is re-raised below.
-        worker_runs = dict(await asyncio.gather(*(_worker(nid) for nid in roles.workers)))
+        async def staged_worker(node_id: str) -> tuple[tuple[str, dict[str, Any]], list[tuple[str, Contribution]]]:
+            with stage_worker_memory(protocol_run_id) as contributions:
+                return await _worker(node_id), contributions
+
+        completed_workers = await asyncio.gather(*(staged_worker(node_id) for node_id in roles.workers))
+        contributions = [entry for _, entries in completed_workers for entry in entries]
+        await commit_memory(protocol_run_id, contributions)
+        worker_runs = dict(run for run, _ in completed_workers)
     else:
         worker_runs = dict([await _worker(nid) for nid in roles.workers])
 

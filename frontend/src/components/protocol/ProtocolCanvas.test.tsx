@@ -275,6 +275,83 @@ describe('ProtocolCanvas connector adds', () => {
     })
   })
 
+  it.each([
+    { label: 'Memory on/off', type: 'boolean', path: 'config.enabled', levels: [false, true] },
+    { label: 'Memory levels', type: 'string', path: 'config.preset', levels: ['short_summary', 'summary'] },
+    { label: 'Memory behavior', type: 'string', path: 'config.behavior', levels: ['rolling_summary_and_sharing', 'scratchpad_only', 'rolling_summary'] },
+  ])('creates $label on a shared Memory node from its hover menu', async ({ label, type, path, levels }) => {
+    const experiment = {
+      id: 'experiment-1', name: 'Experiment', description: null, hypothesis: null, design_type: 'factorial', task_brief: null,
+      design_spec: { factors: [], metrics: [] }, measurement_plan: null, dataset_ids: [], dataset_id: null,
+      locked_at: null, locked_protocol_revision_id: null, locked_design_spec: null, locked_measurement_plan: null,
+      created_at: '', updated_at: '', archived_at: null,
+    }
+    vi.spyOn(experimentsApi, 'get').mockResolvedValue(experiment)
+    const save = vi.spyOn(experimentsApi, 'update').mockResolvedValue(experiment)
+    const graph: ProtocolGraph = {
+      nodes: [
+        { id: 'a', type: 'agent', position: { x: 100, y: 200 }, data: defaultAgentNodeData('Researcher') },
+        { id: 'b', type: 'agent', position: { x: 300, y: 200 }, data: defaultAgentNodeData('Reviewer') },
+        { id: 'memory', type: 'memory', position: { x: 100, y: 0 }, data: defaultMemoryNodeData() },
+      ],
+      edges: ['a', 'b'].map((target) => ({ id: 'memory-' + target, source: 'memory', target, targetHandle: 'memory' })),
+    }
+    const { client } = renderCanvas(graph, 'experiment-1')
+    const makeFactor = document.querySelector<HTMLButtonElement>('[data-testid="rf__node-memory"] button[aria-label="Make experimental factor"]')
+    expect(makeFactor).not.toBeNull()
+    fireEvent.click(makeFactor!)
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Applies to Researcher, Reviewer')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: label }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save factor' }))
+    await waitFor(() => expect(save).toHaveBeenCalledWith('experiment-1', expect.objectContaining({
+      design_spec: expect.objectContaining({ factors: [expect.objectContaining({ level_type: type, levels })] }),
+    })))
+    await waitFor(() => {
+      const persisted = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))
+      expect(persisted?.nodes.find((item) => item.id === 'memory')?.data.factor_bindings?.[path]).toBeTruthy()
+      if (path === 'config.behavior') {
+        expect(persisted?.nodes.find((item) => item.id === 'memory')?.data.config).toMatchObject({
+          behavior: 'rolling_summary_and_sharing', preset: 'short_summary',
+        })
+      }
+      expect(persisted?.nodes.find((item) => item.id === 'a')?.data.factor_bindings).toBeUndefined()
+      expect(persisted?.nodes.find((item) => item.id === 'b')?.data.factor_bindings).toBeUndefined()
+    })
+  })
+
+  it('sends the selected Memory behavior in a published Test Run', async () => {
+    const user = userEvent.setup()
+    const graph: ProtocolGraph = {
+      nodes: [
+        { id: 'agent', type: 'agent', position: { x: 100, y: 200 }, data: defaultAgentNodeData('Writer') },
+        { id: 'memory', type: 'memory', position: { x: 100, y: 0 }, data: {
+          ...defaultMemoryNodeData(),
+          config: { preset: 'summary', enabled: true, behavior: 'rolling_summary_and_sharing' },
+          factor_bindings: { 'config.behavior': 'Memory behavior' },
+        } },
+      ],
+      edges: [{ id: 'memory-agent', source: 'memory', target: 'agent', targetHandle: 'memory' }],
+    }
+    vi.spyOn(protocolsApi, 'get').mockResolvedValue({
+      id: 'protocol-1', published_revision_id: 'revision-1', published_revision: 1, graph,
+    } as Awaited<ReturnType<typeof protocolsApi.get>>)
+    vi.spyOn(protocolsApi, 'getRevision').mockResolvedValue({
+      id: 'revision-1', graph,
+    } as Awaited<ReturnType<typeof protocolsApi.getRevision>>)
+    const start = vi.spyOn(protocolsApi, 'testRun').mockResolvedValue(testRun())
+    renderCanvas(graph, null, 1)
+
+    await user.click(screen.getByRole('button', { name: 'Test Run' }))
+    const published = await screen.findByText('Published Memory · run published v1')
+    await user.click(within(published.parentElement!).getByRole('combobox', { name: 'Memory behavior' }))
+    await user.click(await screen.findByRole('option', { name: 'Rolling summary only' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Test Run (published v1)' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith('protocol-1', {
+      memory_selections: { 'Memory behavior': 'rolling_summary' },
+    }))
+  })
+
   it.each(['skill_selection', 'skill_toggle'] as const)('creates a %s skill factor from a shared node and binds every connected Agent', async (mode) => {
     const experiment = {
       id: 'experiment-1', name: 'Experiment', description: null, hypothesis: null, design_type: 'factorial', task_brief: null,

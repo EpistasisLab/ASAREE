@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 from sqlalchemy import cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +49,7 @@ from asaree.services.protocol_execution import (
     validate_stage_plan,
 )
 from asaree.services.protocol_graph_schema import normalize_protocol_graph
+from asaree.services.protocol_memory import memory_preview_factor_values
 from asaree.services.protocol_revisions import (
     get_published_revision,
     get_revision,
@@ -295,6 +296,7 @@ class TestRunRequest(BaseModel):
     skill_selections: dict[str, str] | None = None
     persona_selections: dict[str, str] | None = None
     dataset_selections: dict[str, str] | None = None
+    memory_selections: dict[str, StrictBool | str] | None = None
 
 
 class NodePlayRequest(BaseModel):
@@ -308,6 +310,7 @@ class NodePlayRequest(BaseModel):
     skill_selections: dict[str, str] | None = None
     persona_selections: dict[str, str] | None = None
     dataset_selections: dict[str, str] | None = None
+    memory_selections: dict[str, StrictBool | str] | None = None
 
 
 async def _node_test_factor_values(
@@ -315,6 +318,7 @@ async def _node_test_factor_values(
 ) -> dict[str, Any]:
     try:
         return {
+            **memory_preview_factor_values(graph, body.memory_selections if body else None),
             **await test_sub_agent_factor_values(graph, body.sub_agent_selections if body else None, owner_id, node_id),
             **await test_script_factor_values(graph, body.script_selections if body else None, node_id),
             **await test_tool_factor_values(graph, body.tool_selections if body else None, owner_id, node_id),
@@ -718,6 +722,7 @@ async def create_test_run_endpoint(
             protocol_revision_id=revision.id,
             dataset_row=dataset_row,
             factor_values={
+                **memory_preview_factor_values(revision.graph, body.memory_selections if body else None),
                 **await test_sub_agent_factor_values(
                     revision.graph, body.sub_agent_selections if body else None, user.id
                 ),

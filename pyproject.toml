@@ -93,8 +93,8 @@ dev = [
 ]
 
 [tool.uv.sources]
-# Transaction-aware native registration, released in Motoro v0.16.0.
-motoro = { git = "https://github.com/EpistasisLab/motoro.git", tag = "v0.16.0" }
+# Reason + Act Memory, released in Motoro v0.17.0.
+motoro = { git = "https://github.com/EpistasisLab/motoro.git", tag = "v0.17.0" }
 asaree-workspace-core = { path = "workspace-core", editable = true }
 # Every mcp-servers/ package is declared here, including asaree-sklearn-core
 # (which the six servers each depend on): uv resolves `tool.uv.sources` from

@@ -37,6 +37,9 @@ import { ScriptTestSelectors } from './ScriptTestSelectors'
 import { useToolTestSelection } from './useToolTestSelection'
 import { useScriptTestSelection } from './useScriptTestSelection'
 import { SkillFactorDialog } from './SkillFactorDialog'
+import { MemoryFactorDialog } from './MemoryFactorDialog'
+import { MemoryTestSelectors } from './MemoryTestSelectors'
+import { useMemoryTestSelection } from './useMemoryTestSelection'
 import { SkillTestSelectors } from './SkillTestSelectors'
 import { useSkillTestSelection } from './useSkillTestSelection'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
@@ -60,7 +63,7 @@ import {
 import '@xyflow/react/dist/style.css'
 import { Lock, Play, Plus, Square, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { ApiError, experimentsApi, protocolsApi } from '@/api/client'
+import { ApiError, experimentsApi, protocolsApi, type RowSelection } from '@/api/client'
 import { NodeResourceIssuesProvider } from './NodeResourceIssues'
 import { CONNECTOR_HANDLES } from '@/lib/coordinationStrategy'
 import { graphWithFactorBaseline, reconcileFactorBaselines, type FactorBindingDiscrepancy } from '@/lib/factorBindings'
@@ -554,6 +557,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   const [toolFactorNodeId, setToolFactorNodeId] = useState<string | null>(null)
   const [scriptFactorNodeId, setScriptFactorNodeId] = useState<string | null>(null)
   const [skillFactorNodeId, setSkillFactorNodeId] = useState<string | null>(null)
+  const [memoryFactorNodeId, setMemoryFactorNodeId] = useState<string | null>(null)
   const [datasetFactorNodeId, setDatasetFactorNodeId] = useState<string | null>(null)
   const [personaFactorNodeId, setPersonaFactorNodeId] = useState<string | null>(null)
   const [connectorFactorChoice, setConnectorFactorChoice] = useState<UnboundField['connectorFactor']>()
@@ -663,16 +667,22 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   })
 
   function confirmPendingRun() {
-    if (pendingRunConfirm?.type === 'node') {
-      runNodeMutation.mutate({ nodeId: pendingRunConfirm.nodeId, rowIndex: publishedRow.rowIndex })
-      setPendingRunConfirm(null)
-      return
+    if (!pendingRunConfirm || publishedInputError) return
+    // The selection hooks release their graph when the dialog closes.
+    const selectedInputs: RowSelection = {
+      ...(publishedRow.binding ? { row_index: publishedRow.rowIndex } : {}),
+      ...publishedSubAgents.options,
+      ...publishedScripts.options,
+      ...publishedTools.options,
+      ...publishedSkills.options,
+      ...publishedPersonas.options,
+      ...publishedKnowledge.options,
+      ...publishedDatasets.options,
+      ...publishedMemory.options,
     }
-    if (pendingRunConfirm?.type === 'graph') {
-      testRunMutation.mutate(publishedRow.rowIndex)
-      setPendingRunConfirm(null)
-      return
-    }
+    const options = Object.keys(selectedInputs).length ? selectedInputs : undefined
+    if (pendingRunConfirm.type === 'node') runNodeMutation.mutate({ nodeId: pendingRunConfirm.nodeId, options })
+    else testRunMutation.mutate(options)
     setPendingRunConfirm(null)
   }
 
@@ -691,7 +701,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       if (draftDatasets.error) throw new Error(draftDatasets.error)
       await protocolsApi.update(protocolId, { graph: toPersistedGraph(nodes, edges) })
       const published = await protocolsApi.publish(protocolId)
-      return { published, scope, rowIndex, skillOptions: { ...draftSubAgents.options, ...draftScripts.options, ...draftTools.options, ...draftSkills.options, ...draftPersonas.options, ...draftKnowledge.options, ...draftDatasets.options } }
+      return { published, scope, rowIndex, skillOptions: { ...draftSubAgents.options, ...draftScripts.options, ...draftTools.options, ...draftSkills.options, ...draftPersonas.options, ...draftKnowledge.options, ...draftDatasets.options, ...draftMemory.options } }
     },
     onSuccess: async ({ published, scope, rowIndex, skillOptions }) => {
       queryClient.invalidateQueries({ queryKey: ['protocols', protocolId, 'revisions'] })
@@ -711,12 +721,8 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     },
   })
 
-  // The whole canvas, once, with no factor values substituted in. Deliberately
-  // NOT a second way to run a cell: picking a replicate, and running the
-  // pending batch, both live in the Runs tab, and duplicating either here
-  // would give the same action two homes that can disagree. This button is
-  // the answer to "there are no cells, how do I run this at all" -- an
-  // experiment with a design still runs from the Runs tab.
+  // Test Run runs the canvas with the selected preview inputs. Experimental
+  // replicates use the Runs tab.
   const publishedProtocolQuery = useQuery({ queryKey: ['protocols', protocolId, 'row-publication', publishedRevision], queryFn: () => protocolsApi.get(protocolId) })
   const publishedGraphQuery = useQuery({ queryKey: ['protocols', protocolId, 'row-published-graph', publishedProtocolQuery.data?.published_revision_id], queryFn: () => protocolsApi.getRevision(protocolId, publishedProtocolQuery.data!.published_revision_id!), enabled: !!publishedProtocolQuery.data?.published_revision_id })
   const pendingNodeId = pendingRunConfirm?.type === 'node' ? pendingRunConfirm.nodeId : undefined
@@ -736,22 +742,17 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   const draftKnowledge = useKnowledgeTestSelection(pendingRunConfirm ? toPersistedGraph(nodes, edges) : undefined, pendingNodeId)
   const publishedDatasets = useDatasetTestSelection(pendingRunConfirm ? publishedGraphQuery.data?.graph : undefined, pendingNodeId)
   const draftDatasets = useDatasetTestSelection(pendingRunConfirm ? toPersistedGraph(nodes, edges) : undefined, pendingNodeId)
+  const publishedMemory = useMemoryTestSelection(pendingRunConfirm ? publishedGraphQuery.data?.graph : undefined)
+  const draftMemory = useMemoryTestSelection(pendingRunConfirm ? toPersistedGraph(nodes, edges) : undefined)
   const showDraftInputs = hasUnpublishedChanges || publishedRevision === null
   const pendingHasRow = !!publishedGraphQuery.data && !!rowBindingForNode(publishedGraphQuery.data.graph, pendingRunConfirm?.type === 'node' ? pendingRunConfirm.nodeId : undefined)
   const publishedSourceError = publishedGraphQuery.isError || publishedProtocolQuery.isError ? 'Published row source unavailable.' : publishedProtocolQuery.isLoading || (!!publishedProtocolQuery.data?.published_revision_id && publishedGraphQuery.isLoading) ? 'Loading published inputs…' : null
+  const publishedInputError = publishedSourceError ?? publishedSubAgents.error ?? publishedScripts.error
+    ?? publishedTools.error ?? publishedSkills.error ?? publishedPersonas.error ?? publishedKnowledge.error
+    ?? publishedDatasets.error ?? (pendingHasRow ? publishedRow.error : null)
 
   const testRunMutation = useMutation({
-    mutationFn: (rowIndex: number) => {
-      if (publishedSourceError || (publishedRow.binding && publishedRow.error)) throw new Error(publishedSourceError ?? publishedRow.error!)
-      if (publishedSubAgents.error) throw new Error(publishedSubAgents.error)
-      if (publishedScripts.error) throw new Error(publishedScripts.error)
-      if (publishedTools.error) throw new Error(publishedTools.error)
-      if (publishedSkills.error) throw new Error(publishedSkills.error)
-      if (publishedPersonas.error) throw new Error(publishedPersonas.error)
-      if (publishedKnowledge.error) throw new Error(publishedKnowledge.error)
-      if (publishedDatasets.error) throw new Error(publishedDatasets.error)
-      return protocolsApi.testRun(protocolId, publishedRow.binding || publishedSubAgents.owners.length || publishedScripts.owners.length || publishedTools.owners.length || publishedSkills.owners.length || publishedPersonas.owners.length || publishedKnowledge.owners.length || publishedDatasets.owners.length ? { ...(publishedRow.binding ? { row_index: rowIndex } : {}), ...publishedSubAgents.options, ...publishedScripts.options, ...publishedTools.options, ...publishedSkills.options, ...publishedPersonas.options, ...publishedKnowledge.options, ...publishedDatasets.options } : undefined)
-    },
+    mutationFn: (options: RowSelection | undefined) => protocolsApi.testRun(protocolId, options),
     onSuccess: (run) => {
       setRunId(run.id)
       setRunResultsOpen(false)
@@ -767,18 +768,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   // Output tab and status badge both already read from that same state
   // with no changes needed.
   const runNodeMutation = useMutation({
-    mutationFn: ({ nodeId, rowIndex }: { nodeId: string; rowIndex: number }) => {
-      const binding = publishedGraphQuery.data && rowBindingForNode(publishedGraphQuery.data.graph, nodeId)
-      if (publishedSourceError || (binding && publishedRow.error)) throw new Error(publishedSourceError ?? publishedRow.error!)
-      if (publishedSubAgents.error) throw new Error(publishedSubAgents.error)
-      if (publishedScripts.error) throw new Error(publishedScripts.error)
-      if (publishedTools.error) throw new Error(publishedTools.error)
-      if (publishedSkills.error) throw new Error(publishedSkills.error)
-      if (publishedPersonas.error) throw new Error(publishedPersonas.error)
-      if (publishedKnowledge.error) throw new Error(publishedKnowledge.error)
-      if (publishedDatasets.error) throw new Error(publishedDatasets.error)
-      return protocolsApi.runNode(protocolId, nodeId, binding || publishedSubAgents.owners.length || publishedScripts.owners.length || publishedTools.owners.length || publishedSkills.owners.length || publishedPersonas.owners.length || publishedKnowledge.owners.length || publishedDatasets.owners.length ? { ...(binding ? { row_index: rowIndex } : {}), ...publishedSubAgents.options, ...publishedScripts.options, ...publishedTools.options, ...publishedSkills.options, ...publishedPersonas.options, ...publishedKnowledge.options, ...publishedDatasets.options } : undefined)
-    },
+    mutationFn: ({ nodeId, options }: { nodeId: string; options?: RowSelection }) => protocolsApi.runNode(protocolId, nodeId, options),
     onSuccess: (run) => {
       setRunId(run.id)
       setTestResultsOpen(false)
@@ -1463,6 +1453,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     else if (field.connectorFactor.kind === 'tool') setToolFactorNodeId(field.connectorFactor.nodeId)
     else if (field.connectorFactor.kind === 'script') setScriptFactorNodeId(field.connectorFactor.nodeId)
     else if (field.connectorFactor.kind === 'skill') setSkillFactorNodeId(field.connectorFactor.nodeId)
+    else if (field.connectorFactor.kind === 'memory') setMemoryFactorNodeId(field.connectorFactor.nodeId)
     else if (field.connectorFactor.kind === 'persona') setPersonaFactorNodeId(field.connectorFactor.nodeId)
     else if (field.connectorFactor.kind === 'dataset') setDatasetFactorNodeId(field.connectorFactor.nodeId)
     else if (field.connectorFactor.kind === 'model') { setModelFactorLevelIndex(undefined); setModelFactorFieldPath(field.fieldPath); setModelFactorNodeId(field.connectorFactor.nodeId) }
@@ -1525,6 +1516,12 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     setSelectedNodeId(null)
     setConnectorFactorChoice(undefined)
     setSkillFactorNodeId(nodeId)
+  }, [experimentId, experimentLocked])
+  const requestMemoryFactor = useCallback((nodeId: string) => {
+    if (!experimentId || experimentLocked) return
+    setSelectedNodeId(null)
+    setConnectorFactorChoice(undefined)
+    setMemoryFactorNodeId(nodeId)
   }, [experimentId, experimentLocked])
   const requestToolFactor = useCallback((nodeId: string) => {
     if (!experimentId || experimentLocked) return
@@ -1647,6 +1644,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       requestToolFactor,
       requestScriptFactor,
       requestSkillFactor,
+      requestMemoryFactor,
       requestKnowledgeFactor,
       requestDatasetFactor,
       requestPersonaFactor,
@@ -1669,6 +1667,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       requestToolFactor,
       requestScriptFactor,
       requestSkillFactor,
+      requestMemoryFactor,
       requestKnowledgeFactor,
       requestDatasetFactor,
       requestPersonaFactor,
@@ -2250,6 +2249,11 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   // data.label for that purpose specifically; the header title itself still
   // shows the node's own plain label, unaffected.
   const factorNodeLabel = selectedNode ? agentTracedLabel(selectedNode, edges, nodes) : ''
+  const memoryFactorNode = nodes.find((node) => node.id === memoryFactorNodeId && node.type === 'memory')
+  const memoryAgentLabels = (memoryId: string) => {
+    const recipients = new Set(edges.filter((edge) => edge.source === memoryId && edge.targetHandle === 'memory').map((edge) => edge.target))
+    return nodes.filter((node) => recipients.has(node.id)).map((node) => String(node.data.label || node.id))
+  }
   // Removing a node or field leaves its factor declared and unbound for
   // explicit design review. Factor dialogs handle intentional factor removal.
   function updateNodeData(
@@ -2589,8 +2593,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         ) : selectedNode?.type === 'memory' ? (
           <MemoryNodeInspector
             node={{ id: selectedNode.id, type: 'memory', position: selectedNode.position, data: selectedNode.data as MemoryNodeData }}
-            experimentId={experimentId}
-            factorNodeLabel={factorNodeLabel}
+            agentLabels={memoryAgentLabels(selectedNode.id)}
             onChange={updateNodeData}
             onDelete={requestDeleteNode}
             onClose={() => setSelectedNodeId(null)}
@@ -2738,9 +2741,11 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
           }
           onPublishAndRun={() => publishAndRunMutation.mutate({ scope: pendingRunConfirm, rowIndex: draftRow.rowIndex })}
           confirmLabel={pendingRunConfirm.type === 'graph' ? 'Test Run' : undefined}
-          confirmDisabled={!!publishedSourceError || !!publishedSubAgents.error || !!publishedScripts.error || !!publishedTools.error || !!publishedSkills.error || !!publishedPersonas.error || !!publishedKnowledge.error || !!publishedDatasets.error || (pendingHasRow && !!publishedRow.error)}
+          confirmDisabled={!!publishedInputError}
           publishDisabled={!!draftRow.error || !!draftSubAgents.error || !!draftScripts.error || !!draftTools.error || !!draftSkills.error || !!draftPersonas.error || !!draftKnowledge.error || !!draftDatasets.error}
           additionalContent={<div className="space-y-3">
+            {publishedMemory.factors.size > 0 && <div className="space-y-2"><p className="text-xs">Published Memory · run published v{publishedRevision}</p><MemoryTestSelectors selection={publishedMemory} /></div>}
+            {showDraftInputs && draftMemory.factors.size > 0 && <div className="space-y-2"><p className="text-xs">Draft Memory · publish and run</p><MemoryTestSelectors selection={draftMemory} /></div>}
             {publishedSubAgents.owners.length > 0 && <div className="space-y-2"><p className="text-xs">Published Sub-Agents · run published v{publishedRevision}</p><SubAgentTestSelectors selection={publishedSubAgents} /></div>}
             {showDraftInputs && draftSubAgents.owners.length > 0 && <div className="space-y-2"><p className="text-xs">Draft Sub-Agents · publish and run</p><SubAgentTestSelectors selection={draftSubAgents} /></div>}
             {publishedSkills.owners.length > 0 && <div className="space-y-2"><p className="text-xs">Published skills · run published v{publishedRevision}</p><SkillTestSelectors selection={publishedSkills} /></div>}
@@ -2915,6 +2920,52 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
           if (!shared) await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
           if (individual) setNodes((current) => current.map((node) => node.id === subAgentFactorNodeId ? { ...node, data: { ...node.data, factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string>).filter(([path]) => path !== 'active')) } } : node))
           else removeFactorBindings(name)
+          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
+          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
+        }}
+      />}
+      {memoryFactorNode && <MemoryFactorDialog
+        key={memoryFactorNode.id}
+        data={memoryFactorNode.data as MemoryNodeData}
+        agentLabels={memoryAgentLabels(memoryFactorNode.id)}
+        factors={factors}
+        initialPath={connectorFactorChoice?.memoryPath}
+        onClose={() => setMemoryFactorNodeId(null)}
+        onSave={async (path, factor, previousName) => {
+          if (experimentLocked) throw new Error('Unlock the experiment before editing factors.')
+          const fresh = await experimentsApi.get(experimentId!)
+          const existing = fresh.design_spec?.factors ?? []
+          if (existing.some((candidate) => candidate.name === factor.name && candidate.name !== previousName)) throw new Error('A factor with this name already exists.')
+          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...existing.filter((candidate) => candidate.name !== previousName), factor] } })
+          if (previousName) renameFactorBindings(previousName, factor.name)
+          setNodes((current) => current.map((node) => {
+            if (node.id !== memoryFactorNode.id) return node
+            const data = node.data as MemoryNodeData
+            return { ...node, data: {
+              ...data,
+              config: { ...data.config, enabled: path === 'config.preset' || (data.config.enabled ?? true) },
+              factor_bindings: { ...data.factor_bindings, [path]: factor.name },
+            } }
+          }))
+          if (factor.level_type === 'string') setFactorBaseline(factor.name, factor.levels[0])
+          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
+          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
+        }}
+        onRemove={async (path, name) => {
+          if (experimentLocked) throw new Error('Unlock the experiment before editing factors.')
+          const shared = nodes.some((node) => Object.entries((node.data.factor_bindings as Record<string, string> | undefined) ?? {})
+            .some(([field, factorName]) => factorName === name && (node.id !== memoryFactorNode.id || field !== path)))
+          if (!shared) {
+            const fresh = await experimentsApi.get(experimentId!)
+            await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
+          }
+          setNodes((current) => current.map((node) => {
+            if (node.id !== memoryFactorNode.id) return node
+            const data = node.data as MemoryNodeData
+            const bindings = { ...data.factor_bindings }
+            delete bindings[path]
+            return { ...node, data: { ...data, factor_bindings: bindings } }
+          }))
           queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
           queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
         }}

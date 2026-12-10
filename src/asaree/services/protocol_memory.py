@@ -1,0 +1,170 @@
+"""Working memory shared by the Agents wired to a Memory node in one Attempt.
+
+All reads and writes use the ProtocolRun ID and Memory node ID together.
+Each replicate, row execution, retry, and preview has its own ProtocolRun,
+even when it reuses the same published graph and durable Agent identities.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Any, Literal, TypedDict, cast
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+
+from asaree.models.database import get_session
+from asaree.models.protocol_run import ProtocolRunMemory
+
+MemoryPreset = Literal["short_summary", "summary"]
+MEMORY_PRESETS = frozenset(("short_summary", "summary"))
+MEMORY_BEHAVIOR_PATH = "config.behavior"
+MEMORY_BEHAVIORS = frozenset(("scratchpad_only", "rolling_summary", "rolling_summary_and_sharing"))
+
+
+class Contribution(TypedDict):
+    agent_node_id: str
+    agent_run_id: str
+    agent_label: str
+    text: str
+
+
+@dataclass(frozen=True)
+class MemoryConnection:
+    node_id: str
+    preset: MemoryPreset
+    share_contributions: bool = True
+
+
+def resolve_memory(graph: dict[str, Any], agent_node_id: str) -> MemoryConnection | None:
+    sources = {
+        edge.get("source")
+        for edge in graph.get("edges", [])
+        if edge.get("target") == agent_node_id and edge.get("targetHandle") == "memory"
+    }
+    for node in graph.get("nodes", []):
+        if node.get("id") not in sources or node.get("type") != "memory":
+            continue
+        data = node.get("data") or {}
+        config = data.get("config") or {}
+        preset = config.get("preset")
+        if not isinstance(preset, str) or preset not in MEMORY_PRESETS:
+            continue
+        if MEMORY_BEHAVIOR_PATH in (data.get("factor_bindings") or {}):
+            behavior = config.get("behavior")
+            if not isinstance(behavior, str) or behavior not in MEMORY_BEHAVIORS:
+                raise ValueError("Invalid Memory behavior level.")
+            if behavior == "scratchpad_only":
+                return None
+            return MemoryConnection(node["id"], cast("MemoryPreset", preset), behavior == "rolling_summary_and_sharing")
+        if config.get("enabled", True) is not False:
+            return MemoryConnection(node["id"], cast("MemoryPreset", preset))
+    return None
+
+
+def memory_preview_factor_values(
+    graph: dict[str, Any], selections: dict[str, bool | str] | None,
+) -> dict[str, bool | str]:
+    """Accept preview overrides only for Memory bindings on the selected publication."""
+    if not selections:
+        return {}
+    connected = {edge["source"] for edge in graph.get("edges", []) if edge.get("targetHandle") == "memory"}
+    allowed: dict[str, frozenset[bool | str]] = {}
+    for node in graph.get("nodes", []):
+        data = node.get("data") or {}
+        if node["id"] not in connected or node.get("type") != "memory":
+            continue
+        if (data.get("config") or {}).get("preset") not in ("short_summary", "summary"):
+            continue
+        bindings = data.get("factor_bindings") or {}
+        for path, values in (
+            ("config.enabled", frozenset((False, True))),
+            ("config.preset", MEMORY_PRESETS),
+            (MEMORY_BEHAVIOR_PATH, MEMORY_BEHAVIORS),
+        ):
+            if name := bindings.get(path):
+                allowed[name] = values
+    for name, selection in selections.items():
+        if selection not in allowed.get(name, frozenset()):
+            raise ValueError(f"Invalid preview level for Memory factor {name!r}.")
+    return selections
+
+
+_staged: ContextVar[tuple[uuid.UUID, list[tuple[str, Contribution]]] | None] = ContextVar(
+    "protocol_memory_staged", default=None,
+)
+
+
+@contextmanager
+def stage_worker_memory(attempt_id: uuid.UUID) -> Iterator[list[tuple[str, Contribution]]]:
+    """A parallel worker sees its nested peer's writes while siblings remain isolated."""
+    contributions: list[tuple[str, Contribution]] = []
+    token = _staged.set((attempt_id, contributions))
+    try:
+        yield contributions
+    finally:
+        _staged.reset(token)
+
+
+async def initialize_memory(attempt_id: uuid.UUID, memory: MemoryConnection) -> None:
+    async with get_session() as db:
+        await db.execute(
+            insert(ProtocolRunMemory).values(
+                protocol_run_id=attempt_id, memory_node_id=memory.node_id, preset=memory.preset, contributions=[],
+            ).on_conflict_do_nothing(index_elements=["protocol_run_id", "memory_node_id"]),
+        )
+
+
+def render_memory(contributions: list[Contribution], preset: MemoryPreset) -> str | None:
+    """Bound the combined prompt by UTF-8 bytes using four bytes per estimated token."""
+    remaining = 1024 if preset == "short_summary" else 4096
+    entries = []
+    for contribution in reversed(contributions):
+        entry = f"- {contribution['agent_label']}: {contribution['text']}".encode()
+        line = entry[:remaining].decode(errors="ignore").rstrip()
+        if line:
+            entries.append(line)
+        remaining -= len(entry) + 1
+        if remaining <= 0:
+            break
+    return "\n".join(reversed(entries)) or None
+
+
+async def read_memory(attempt_id: uuid.UUID, memory: MemoryConnection) -> str | None:
+    async with get_session() as db:
+        row = await db.get(ProtocolRunMemory, (attempt_id, memory.node_id))
+        entries = cast("list[Contribution]", list(row.contributions)) if row else []
+    staged = _staged.get()
+    if staged is not None and staged[0] == attempt_id:
+        entries.extend(entry for node_id, entry in staged[1] if node_id == memory.node_id)
+    return render_memory(entries, memory.preset)
+
+
+async def publish_memory(attempt_id: uuid.UUID, memory_node_id: str, contribution: Contribution) -> None:
+    staged = _staged.get()
+    if staged is not None and staged[0] == attempt_id:
+        staged[1].append((memory_node_id, contribution))
+    else:
+        await commit_memory(attempt_id, [(memory_node_id, contribution)])
+
+
+async def commit_memory(attempt_id: uuid.UUID, contributions: list[tuple[str, Contribution]]) -> None:
+    if not contributions:
+        return
+    by_node = defaultdict(list)
+    for node_id, contribution in contributions:
+        by_node[node_id].append(contribution)
+    async with get_session() as db:
+        for node_id, entries in sorted(by_node.items()):
+            row = (await db.execute(select(ProtocolRunMemory).where(
+                ProtocolRunMemory.protocol_run_id == attempt_id, ProtocolRunMemory.memory_node_id == node_id,
+            ).with_for_update())).scalar_one()
+            existing = {entry["agent_run_id"]: entry for entry in row.contributions}
+            for entry in entries:
+                existing.setdefault(entry["agent_run_id"], dict(entry))
+            row.contributions = list(existing.values())

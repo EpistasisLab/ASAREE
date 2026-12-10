@@ -1,4 +1,5 @@
 import { sharedFactorGroup, factorScopeLabel, type SharedFactorKind } from '@/lib/sharedFactors'
+import { memoryFactorFields, memoryFactorPaths, type MemoryFactorPath } from '@/lib/memoryFactors'
 import type { ProtocolGraph } from '@/types/protocols'
 import type { Edge, Node } from '@xyflow/react'
 import { levelTypeOf, type LevelType } from './factorLevels'
@@ -230,10 +231,7 @@ export function bindableFieldsForNode(node: Node): BindableFieldSpec[] {
         { fieldPath: 'config.tool_names', label: 'Tools allowed', levelType: 'tool_names' },
       ]
     case 'memory':
-      // No runtime effect yet (Memory execution isn't implemented at all) --
-      // ships as declared capability only, matching Memory's existing
-      // status everywhere else in this codebase.
-      return [{ fieldPath: 'config.enabled', label: 'Enabled', levelType: 'boolean' }]
+      return memoryFactorPaths.map((fieldPath) => ({ fieldPath, ...memoryFactorFields[fieldPath] }))
     case 'output_parser':
       // Only `enabled`, not the field spec itself: "structured output vs.
       // prose" is a real treatment to compare (does asking for named values
@@ -299,7 +297,7 @@ export function bindableFieldsForNode(node: Node): BindableFieldSpec[] {
 
 export interface UnboundField {
   pickerGroup?: { id: string; label: string; category: string; componentId: string; componentLabel: string }
-  connectorFactor?: { kind: 'agent' | 'script' | 'tool' | 'persona' | 'skill' | 'sub_agent' | 'dataset' | 'knowledge' | 'model' | 'pattern'; nodeId: string; mode: LevelType; agentId?: string }
+  connectorFactor?: { kind: 'agent' | 'script' | 'tool' | 'persona' | 'skill' | 'sub_agent' | 'dataset' | 'knowledge' | 'model' | 'pattern' | 'memory'; nodeId: string; mode: LevelType; agentId?: string; memoryPath?: MemoryFactorPath }
   nodeId: string
   nodeLabel: string
   fieldPath: string
@@ -495,11 +493,21 @@ export function unboundBindableFields(nodes: Node[], edges: Edge[]): UnboundFiel
 /** Creation entries route connector choices through their dedicated factor dialogs. */
 export function factorCreationFields(nodes: Node[], edges: Edge[]): UnboundField[] {
   const fields = unboundBindableFields(nodes, edges).filter((field) => {
-    const kind = nodes.find((node) => node.id === field.nodeId)?.type
+    const node = nodes.find((candidate) => candidate.id === field.nodeId)
+    const kind = node?.type
+    if (kind === 'memory') {
+      const bindings = node?.data.factor_bindings as Record<string, string> | undefined
+      return !memoryFactorPaths.some((path) => bindings?.[path])
+    }
     return !['script', 'mcp_tool', 'mcp_scikit_learn', 'mcp_client_tool'].includes(kind ?? '') && kind !== 'persona' && kind !== 'skill' && kind !== 'dataset' && kind !== 'okf_bundle' && kind !== 'okf_document'
       && !(kind === 'sub_agent' && field.fieldPath === 'active')
       && !isPatternNode(kind) && field.fieldPath !== PATTERN_FACTOR_PATH
   })
+  for (const field of fields) {
+    if (nodes.some((node) => node.id === field.nodeId && node.type === 'memory')) {
+      field.connectorFactor = { kind: 'memory', nodeId: field.nodeId, mode: field.levelType, memoryPath: field.fieldPath as MemoryFactorPath }
+    }
+  }
   for (const node of nodes.filter((node) => isPatternNode(node.type))) {
     const owners = nodes.filter((owner) => ['agent', 'sub_agent'].includes(owner.type ?? '') && edges.some((edge) => edge.source === node.id && edge.target === owner.id && edge.targetHandle === 'architectural_pattern'))
     for (const owner of owners.length ? owners : [undefined]) {
@@ -594,7 +602,7 @@ export function factorCreationFields(nodes: Node[], edges: Edge[]): UnboundField
       : MODEL_NODE_TYPES.has(kind) ? 'Model'
       : kind.startsWith('pattern_') ? 'Pattern'
       : ({ skill: 'Skills', dataset: 'Datasets', mcp_tool: 'Tools', mcp_scikit_learn: 'Tools', mcp_client_tool: 'Tools', script: 'Tools', okf_bundle: 'Knowledge', okf_document: 'Knowledge', memory: 'Memory', output_parser: 'Output parser', critic_gate: 'Critic gate' } as Record<string, string>)[kind] ?? String(node.data.label || kind)
-    const connectorChoice = field.connectorFactor && field.connectorFactor.kind !== 'agent' && field.connectorFactor.kind !== 'model' && field.connectorFactor.kind !== 'pattern' && field.connectorFactor.mode !== 'boolean' && field.connectorFactor.mode !== 'tool_names' && field.connectorFactor.mode !== 'script_config'
+    const connectorChoice = field.connectorFactor && field.connectorFactor.kind !== 'agent' && field.connectorFactor.kind !== 'model' && field.connectorFactor.kind !== 'pattern' && field.connectorFactor.kind !== 'memory' && field.connectorFactor.mode !== 'boolean' && field.connectorFactor.mode !== 'tool_names' && field.connectorFactor.mode !== 'script_config'
     const sharedScope = field.connectorFactor && ['persona', 'skill', 'dataset', 'knowledge', 'script', 'tool', 'sub_agent', 'pattern'].includes(field.connectorFactor.kind)
       ? factorScopeLabel(graph, field.connectorFactor.nodeId, field.connectorFactor.kind as SharedFactorKind) : undefined
     const sharedRecipients = sharedScope && field.connectorFactor

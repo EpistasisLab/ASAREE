@@ -48,6 +48,10 @@ export function protocolGraphQueryKey(protocolId: string) {
   return ['protocol-graph', protocolId] as const
 }
 
+export function protocolRevisionQueryKey(protocolId: string | undefined, revisionId: string | null | undefined) {
+  return ['protocols', protocolId, 'row-published-graph', revisionId] as const
+}
+
 // The key for the *persisted* protocol row ProtocolCanvasPage.tsx fetches
 // and seeds the canvas's initial nodes/edges from. Shared here because
 // ProtocolCanvas.tsx's autosave has to push every saved graph back into

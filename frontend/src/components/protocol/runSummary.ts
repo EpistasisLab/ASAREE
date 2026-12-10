@@ -1,12 +1,17 @@
 import type { Edge, Node } from '@xyflow/react'
+import { memoryBehaviorFactorPath } from '@/lib/memoryFactors'
+import { nodeDisplayNames } from '@/lib/nodeNames'
 import type {
   DatasetNodeData,
   ModelNodeData,
   McpToolNodeData,
+  MemoryNodeData,
   OkfBundleNodeData,
   OkfDocumentNodeData,
   SkillNodeData,
 } from '@/types/protocols'
+
+type MemorySelections = Record<string, boolean | string>
 
 // Plain duplicate of ProtocolCanvas.tsx's own MODEL_NODE_TYPES rather than a
 // shared import -- same reasoning as nodeConfigIssues.ts's own comment:
@@ -155,6 +160,34 @@ export function runAttemptCount(scope: RunScope): number {
   if (scope.type === 'all-cells') return scope.pendingReplicateCount
   if (scope.type === 'selected-cells') return scope.pendingReplicateCount + scope.rerunReplicateCount
   return 1
+}
+
+export function summarizeRunMemory(
+  nodes: Node[], edges: Edge[], scope: RunScope, selections: MemorySelections = {},
+): string[] {
+  const usesCellLevels = scope.type === 'replicate' || scope.type === 'all-cells' || scope.type === 'selected-cells'
+  const agents = new Set(nodes
+    .filter((node) => (node.type === 'agent' || node.type === 'sub_agent') && (scope.type !== 'node' || node.id === scope.nodeId))
+    .map((node) => node.id))
+  const connected = new Set(edges
+    .filter((edge) => edge.targetHandle === 'memory' && agents.has(edge.target))
+    .map((edge) => edge.source))
+  const memoryNodes = nodes.filter((node) => node.type === 'memory' && connected.has(node.id))
+  const names = nodeDisplayNames(memoryNodes)
+
+  return memoryNodes.flatMap((node) => {
+    const { config, factor_bindings: bindings } = node.data as MemoryNodeData
+    if (!config?.preset) return []
+    const name = names.get(node.id) ?? 'Memory'
+    const toggle = bindings?.['config.enabled']
+    const behavior = bindings?.[memoryBehaviorFactorPath]
+    if (usesCellLevels && (toggle || behavior)) return [`${name} (varies by cell)`]
+    const behaviorLevel = behavior ? selections[behavior] ?? config.behavior : undefined
+    const enabled = behavior
+      ? behaviorLevel === 'rolling_summary' || behaviorLevel === 'rolling_summary_and_sharing'
+      : (toggle ? selections[toggle] ?? config.enabled : config.enabled) !== false
+    return enabled ? [name] : []
+  })
 }
 
 function nodesWiredTo(nodes: Node[], edges: Edge[], targetId: string): Node[] {

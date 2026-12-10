@@ -1,6 +1,7 @@
 import { QueryClient } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { protocolRevisionQueryKey } from '@/lib/protocolGraph'
 import { RunConfirmDialog } from './RunConfirmDialog'
 
 describe('RunConfirmDialog', () => {
@@ -19,6 +20,34 @@ describe('RunConfirmDialog', () => {
 
     expect(screen.getByText('Experiment version:')).toBeInTheDocument()
     expect(screen.getByText('Published v7')).toBeInTheDocument()
+  })
+
+  it.each([
+    { type: 'graph' },
+    { type: 'selected-cells', cellCount: 1, replicateCount: 1, pendingReplicateCount: 1, rerunReplicateCount: 0 },
+  ] as const)('lists published and draft Memory separately for $type confirmation', (scope) => {
+    const queryClient = new QueryClient()
+    const agent = { id: 'agent', type: 'agent', position: { x: 0, y: 0 }, data: { label: 'Writer' } }
+    const memory = { id: 'memory', type: 'memory', position: { x: 0, y: 0 },
+      data: { label: 'Published notes', config: { preset: 'summary' } } }
+    const edges = [{ id: 'wire', source: 'memory', target: 'agent', targetHandle: 'memory' }]
+    queryClient.setQueryData(protocolRevisionQueryKey('protocol', 'revision'), { graph: { nodes: [agent, memory], edges } })
+    render(<RunConfirmDialog
+      scope={scope}
+      nodes={[agent, { ...memory, data: { ...memory.data, label: 'Draft notes' } }]}
+      edges={edges}
+      queryClient={queryClient}
+      protocolId="protocol"
+      publishedRevisionId="revision"
+      publishedRevision={1}
+      hasUnpublishedChanges
+      onPublishAndRun={vi.fn()}
+      onCancel={vi.fn()}
+      onConfirm={vi.fn()}
+    />)
+
+    expect(screen.getByText('Published Memory:').nextElementSibling).toHaveTextContent('Published notes')
+    expect(screen.getByText('Draft Memory:').nextElementSibling).toHaveTextContent('Draft notes')
   })
 
   it('warns that a re-run will hit the same iteration limit', () => {

@@ -1,10 +1,12 @@
-import type { QueryClient } from '@tanstack/react-query'
+import { useQuery, type QueryClient } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import type { Edge, Node } from '@xyflow/react'
+import { protocolsApi } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { protocolRevisionQueryKey } from '@/lib/protocolGraph'
 import { findNodeConfigIssues } from './nodeConfigIssues'
-import { summarizeRun, type RunScope } from './runSummary'
+import { summarizeRun, summarizeRunMemory, type RunScope } from './runSummary'
 
 function scopeTitle(scope: RunScope): string {
   switch (scope.type) {
@@ -43,6 +45,9 @@ export function RunConfirmDialog({
   onConfirm,
   hasUnpublishedChanges = false,
   publishedRevision = null,
+  protocolId,
+  publishedRevisionId,
+  memorySelections,
   isPublishing = false,
   publishError = null,
   onPublishAndRun,
@@ -69,6 +74,9 @@ export function RunConfirmDialog({
   onConfirm: () => void
   hasUnpublishedChanges?: boolean
   publishedRevision?: number | null
+  protocolId?: string
+  publishedRevisionId?: string | null
+  memorySelections?: { published: Record<string, string | boolean>; draft: Record<string, string | boolean> }
   isPublishing?: boolean
   publishError?: string | null
   onPublishAndRun?: () => void
@@ -85,6 +93,17 @@ export function RunConfirmDialog({
   // the only way forward; a published one with edits offers both choices.
   const neverPublished = publishedRevision === null && !!onPublishAndRun
   const needsPublishChoice = (hasUnpublishedChanges || neverPublished) && !!onPublishAndRun
+  const separateMemoryVersions = needsPublishChoice && publishedRevision !== null && !!protocolId
+  const publishedGraph = useQuery({
+    queryKey: protocolRevisionQueryKey(protocolId, publishedRevisionId),
+    queryFn: () => protocolsApi.getRevision(protocolId!, publishedRevisionId!),
+    enabled: separateMemoryVersions && !!publishedRevisionId,
+    staleTime: Infinity,
+  }, queryClient)
+  const draftMemory = summarizeRunMemory(nodes, edges, scope, memorySelections?.draft)
+  const publishedMemory = publishedGraph.data
+    ? summarizeRunMemory(publishedGraph.data.graph.nodes, publishedGraph.data.graph.edges, scope, memorySelections?.published)
+    : summarizeRunMemory(nodes, edges, scope, memorySelections?.published)
   const actionLabel = confirmLabel ?? 'Run'
   const allIssues = findNodeConfigIssues(nodes, edges, queryClient, truncatedCaps)
   // A node-scoped run only ever touches that node plus its own directly
@@ -155,6 +174,18 @@ export function RunConfirmDialog({
               <dt className="inline font-medium text-foreground">Skills: </dt>
               <dd className="inline">{summary.skills.length > 0 ? summary.skills.join(', ') : 'none wired'}</dd>
             </div>
+            <div>
+              <dt className="inline font-medium text-foreground">{separateMemoryVersions ? 'Published Memory' : 'Memory'}: </dt>
+              <dd className="inline">
+                {separateMemoryVersions && !publishedGraph.data
+                  ? (publishedGraph.isError ? 'unavailable' : 'loading…')
+                  : ((neverPublished ? draftMemory : publishedMemory).join(', ') || 'none in use')}
+              </dd>
+            </div>
+            {separateMemoryVersions && <div>
+              <dt className="inline font-medium text-foreground">Draft Memory: </dt>
+              <dd className="inline">{draftMemory.join(', ') || 'none in use'}</dd>
+            </div>}
             {/* Worth its own line rather than folding into "MCP tools":
                 knowledge is something the agent will WRITE to -- a directory
                 for a bundle, a stored file for an uploaded document -- so a

@@ -69,7 +69,7 @@ import { CONNECTOR_HANDLES } from '@/lib/coordinationStrategy'
 import { graphWithFactorBaseline, reconcileFactorBaselines, type FactorBindingDiscrepancy } from '@/lib/factorBindings'
 import { newNodeId } from '@/lib/nodeId'
 import { handoffPeers, promptReferenceScope } from '@/lib/promptReferences'
-import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, protocolGraphQueryKey, serializeProtocolGraph, toPersistedGraph } from '@/lib/protocolGraph'
+import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, protocolGraphQueryKey, protocolRevisionQueryKey, serializeProtocolGraph, toPersistedGraph } from '@/lib/protocolGraph'
 import { TERMINAL_RUN_STATUSES } from '@/lib/protocolRun'
 import { nodeDisplayNames } from '@/lib/nodeNames'
 import { raiseForTruncation, suggestedMaxIterations } from '@/lib/reasonActIterations'
@@ -711,7 +711,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       const revision = await protocolsApi.getRevision(protocolId, published.published_revision_id!)
       const binding = rowBindingForNode(revision.graph, scope.type === 'node' ? scope.nodeId : undefined)
       queryClient.setQueryData(['protocols', protocolId, 'row-publication', published.published_revision], published)
-      queryClient.setQueryData(['protocols', protocolId, 'row-published-graph', published.published_revision_id], revision)
+      queryClient.setQueryData(protocolRevisionQueryKey(protocolId, published.published_revision_id), revision)
       if (scope.type === 'node') {
         await protocolsApi.runNode(protocolId, scope.nodeId, binding || Object.keys(skillOptions).length ? { ...(binding ? { row_index: rowIndex } : {}), ...skillOptions } : undefined).then(run => { setRunId(run.id); setRunResultsOpen(true); setTestResultsOpen(false) })
       } else {
@@ -724,7 +724,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   // Test Run runs the canvas with the selected preview inputs. Experimental
   // replicates use the Runs tab.
   const publishedProtocolQuery = useQuery({ queryKey: ['protocols', protocolId, 'row-publication', publishedRevision], queryFn: () => protocolsApi.get(protocolId) })
-  const publishedGraphQuery = useQuery({ queryKey: ['protocols', protocolId, 'row-published-graph', publishedProtocolQuery.data?.published_revision_id], queryFn: () => protocolsApi.getRevision(protocolId, publishedProtocolQuery.data!.published_revision_id!), enabled: !!publishedProtocolQuery.data?.published_revision_id })
+  const publishedGraphQuery = useQuery({ queryKey: protocolRevisionQueryKey(protocolId, publishedProtocolQuery.data?.published_revision_id), queryFn: () => protocolsApi.getRevision(protocolId, publishedProtocolQuery.data!.published_revision_id!), enabled: !!publishedProtocolQuery.data?.published_revision_id })
   const pendingNodeId = pendingRunConfirm?.type === 'node' ? pendingRunConfirm.nodeId : undefined
   const publishedRow = useDatasetRowSelection(publishedGraphQuery.data?.graph, publishedProtocolQuery.data?.published_revision_id ?? '', pendingNodeId)
   const draftRow = useDatasetRowSelection(pendingRunConfirm ? toPersistedGraph(nodes, edges) : undefined, `draft:${protocolId}`, pendingNodeId)
@@ -2755,6 +2755,9 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
           onConfirm={confirmPendingRun}
           hasUnpublishedChanges={hasUnpublishedChanges}
           publishedRevision={publishedRevision}
+          protocolId={protocolId}
+          publishedRevisionId={publishedProtocolQuery.data?.published_revision_id}
+          memorySelections={{ published: publishedMemory.selections, draft: draftMemory.selections }}
           isPublishing={publishAndRunMutation.isPending}
           publishError={
             publishAndRunMutation.error instanceof ApiError && typeof publishAndRunMutation.error.detail === 'string'

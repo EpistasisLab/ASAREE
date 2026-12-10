@@ -276,18 +276,20 @@ describe('ProtocolCanvas connector adds', () => {
   })
 
   it.each([
-    { label: 'Memory on/off', type: 'boolean', path: 'config.enabled', levels: [false, true] },
-    { label: 'Memory levels', type: 'string', path: 'config.preset', levels: ['short_summary', 'summary'] },
-    { label: 'Memory behavior', type: 'string', path: 'config.behavior', levels: ['rolling_summary_and_sharing', 'scratchpad_only', 'rolling_summary'] },
-  ])('creates $label on a shared Memory node from its hover menu', async ({ label, type, path, levels }) => {
-    const experiment = {
+    { label: 'Memory on/off', type: 'boolean', path: 'config.enabled', levels: [false, true], defaultLabels: ['Disabled', 'Enabled'] },
+    { label: 'Memory levels', type: 'string', path: 'config.preset', levels: ['short_summary', 'summary'], defaultLabels: ['Short summary', 'Summary'] },
+  ])('creates $label with custom labels on a shared Memory node from its hover menu', async ({ label, type, path, levels, defaultLabels }) => {
+    let experiment: Experiment = {
       id: 'experiment-1', name: 'Experiment', description: null, hypothesis: null, design_type: 'factorial', task_brief: null,
       design_spec: { factors: [], metrics: [] }, measurement_plan: null, dataset_ids: [], dataset_id: null,
       locked_at: null, locked_protocol_revision_id: null, locked_design_spec: null, locked_measurement_plan: null,
       created_at: '', updated_at: '', archived_at: null,
     }
-    vi.spyOn(experimentsApi, 'get').mockResolvedValue(experiment)
-    const save = vi.spyOn(experimentsApi, 'update').mockResolvedValue(experiment)
+    vi.spyOn(experimentsApi, 'get').mockImplementation(async () => experiment)
+    const save = vi.spyOn(experimentsApi, 'update').mockImplementation(async (_id, patch) => {
+      experiment = { ...experiment, ...patch }
+      return experiment
+    })
     const graph: ProtocolGraph = {
       nodes: [
         { id: 'a', type: 'agent', position: { x: 100, y: 200 }, data: defaultAgentNodeData('Researcher') },
@@ -302,24 +304,33 @@ describe('ProtocolCanvas connector adds', () => {
     fireEvent.click(makeFactor!)
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Applies to Researcher, Reviewer')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Memory behavior' })).not.toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: label }))
-    if (path === 'config.behavior') expect(within(dialog).getByText('Recent turns only')).toBeInTheDocument()
     if (path === 'config.enabled') expect(within(dialog).getByText(/Memory off · recent turns still available/)).toBeInTheDocument()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Save factor' }))
+    const labelInputs = within(dialog).getAllByRole('textbox', { name: /level \d+ label/i })
+    expect(labelInputs.map((input) => (input as HTMLInputElement).value)).toEqual(defaultLabels)
+    const saveButton = within(dialog).getByRole('button', { name: 'Save factor' })
+    fireEvent.change(labelInputs[0], { target: { value: ' ' } })
+    expect(saveButton).toBeDisabled()
+    fireEvent.change(labelInputs[0], { target: { value: ` ${defaultLabels[1]} ` } })
+    expect(saveButton).toBeDisabled()
+    fireEvent.change(labelInputs[0], { target: { value: ' Custom baseline ' } })
+    fireEvent.click(saveButton)
     await waitFor(() => expect(save).toHaveBeenCalledWith('experiment-1', expect.objectContaining({
-      design_spec: expect.objectContaining({ factors: [expect.objectContaining({ level_type: type, levels })] }),
+      design_spec: expect.objectContaining({
+        factors: [expect.objectContaining({ level_type: type, levels, level_labels: ['Custom baseline', ...defaultLabels.slice(1)] })],
+      }),
     })))
     await waitFor(() => {
       const persisted = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))
       expect(persisted?.nodes.find((item) => item.id === 'memory')?.data.factor_bindings?.[path]).toBeTruthy()
-      if (path === 'config.behavior') {
-        expect(persisted?.nodes.find((item) => item.id === 'memory')?.data.config).toMatchObject({
-          behavior: 'rolling_summary_and_sharing', preset: 'short_summary',
-        })
-      }
       expect(persisted?.nodes.find((item) => item.id === 'a')?.data.factor_bindings).toBeUndefined()
       expect(persisted?.nodes.find((item) => item.id === 'b')?.data.factor_bindings).toBeUndefined()
     })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.click(makeFactor!)
+    const reopened = await screen.findByRole('dialog')
+    expect(within(reopened).getByRole('textbox', { name: 'Level 1 label' })).toHaveValue('Custom baseline')
   })
 
   it('opens Recent turns settings from Memory and saves full tool results', async () => {

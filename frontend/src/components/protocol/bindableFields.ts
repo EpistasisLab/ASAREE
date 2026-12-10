@@ -1,5 +1,5 @@
 import { sharedFactorGroup, factorScopeLabel, type SharedFactorKind } from '@/lib/sharedFactors'
-import { memoryFactorFields, memoryFactorPaths, type MemoryFactorPath } from '@/lib/memoryFactors'
+import { memoryBehaviorFactorPath, memoryFactorFields, memoryFactorPaths, type MemoryFactorPath } from '@/lib/memoryFactors'
 import type { ProtocolGraph } from '@/types/protocols'
 import type { Edge, Node } from '@xyflow/react'
 import { levelTypeOf, type LevelType } from './factorLevels'
@@ -364,7 +364,7 @@ export function factorEditorField(nodes: Node[], edges: Edge[], factor: DesignFa
     factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string> ?? {})
       .filter(([, name]) => name !== factor.name)),
   } }))
-  return factorCreationFields(unbound, edges).find((field) =>
+  return factorCreationFields(unbound, edges, bindings).find((field) =>
     bindings.has(`${field.nodeId}:${field.fieldPath}`) && field.levelType === levelTypeOf(factor))
 }
 
@@ -490,12 +490,14 @@ export function unboundBindableFields(nodes: Node[], edges: Edge[]): UnboundFiel
 }
 
 /** Creation entries route connector choices through their dedicated factor dialogs. */
-export function factorCreationFields(nodes: Node[], edges: Edge[]): UnboundField[] {
+export function factorCreationFields(nodes: Node[], edges: Edge[], editingBindings?: ReadonlySet<string>): UnboundField[] {
   const fields = unboundBindableFields(nodes, edges).filter((field) => {
     const node = nodes.find((candidate) => candidate.id === field.nodeId)
     const kind = node?.type
     if (kind === 'memory') {
       const bindings = node?.data.factor_bindings as Record<string, string> | undefined
+      // Existing Memory behavior bindings keep their editor after the option is retired.
+      if (field.fieldPath === memoryBehaviorFactorPath && !editingBindings?.has(`${field.nodeId}:${field.fieldPath}`)) return false
       return !memoryFactorPaths.some((path) => bindings?.[path])
     }
     return !['script', 'mcp_tool', 'mcp_scikit_learn', 'mcp_client_tool'].includes(kind ?? '') && kind !== 'persona' && kind !== 'skill' && kind !== 'dataset' && kind !== 'okf_bundle' && kind !== 'okf_document'

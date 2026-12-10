@@ -12,12 +12,14 @@ export const memoryBehaviorLabels: Record<MemoryBehavior, string> = {
 }
 
 export const memoryBehaviorLevels = Object.keys(memoryBehaviorLabels) as MemoryBehavior[]
+export const memoryBehaviorFactorPath = 'config.behavior'
 
 export const memoryFactorFields = {
   'config.enabled': { label: 'Memory on/off', levelType: 'boolean' },
   'config.preset': { label: 'Memory levels', levelType: 'string' },
-  'config.behavior': { label: 'Memory behavior', levelType: 'string' },
+  [memoryBehaviorFactorPath]: { label: 'Memory behavior', levelType: 'string' },
 } as const
 
 export type MemoryFactorPath = keyof typeof memoryFactorFields
 export const memoryFactorPaths = Object.keys(memoryFactorFields) as MemoryFactorPath[]
+export const memoryFactorCreationPaths = memoryFactorPaths.filter((path) => path !== memoryBehaviorFactorPath)

@@ -107,6 +107,7 @@ async def test_attempt_memory_is_read_after_scope_check_with_friendly_fallbacks(
         preset="short_summary",
         contributions=[{
             "agent_node_id": "agent-id", "agent_run_id": "agent-run", "agent_label": "agent-id", "text": "A finding.",
+            "metadata": {"output_tokens": 384, "finish_reason": "length"},
         }],
     )]
     detail = await read_attempt_detail(db, selected, attempt_id)
@@ -114,7 +115,10 @@ async def test_attempt_memory_is_read_after_scope_check_with_friendly_fallbacks(
     assert set(db.scalars.await_args.args[0].compile().params.values()) == {attempt_id}
     assert detail["memories"] == [{
         "node_id": "memory-id", "node_label": "Notes",
-        "contributions": [{"agent_run_id": "agent-run", "agent_label": "Agent", "text": "A finding."}],
+        "contributions": [{
+            "agent_run_id": "agent-run", "agent_label": "Agent", "text": "A finding.",
+            "metadata": {"output_tokens": 384, "finish_reason": "length"},
+        }],
     }]
 
 

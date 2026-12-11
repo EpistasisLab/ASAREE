@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Literal, TypedDict, cast
+from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -23,22 +23,25 @@ from asaree.models.database import get_session
 from asaree.models.protocol_run import ProtocolRunMemory
 
 MemoryPreset = Literal["short_summary", "summary"]
-MEMORY_PRESETS = frozenset(("short_summary", "summary"))
+MEMORY_PRESETS: frozenset[MemoryPreset] = frozenset(("short_summary", "summary"))
 MEMORY_BEHAVIOR_PATH = "config.behavior"
 MEMORY_BEHAVIORS = frozenset(("scratchpad_only", "rolling_summary", "rolling_summary_and_sharing"))
 
 
-class Contribution(TypedDict):
-    agent_node_id: str
-    agent_run_id: str
-    agent_label: str
-    text: str
+class ContributionMetadata(TypedDict):
+    output_tokens: int | None
+    finish_reason: str | None
 
 
 class SavedContribution(TypedDict):
     agent_run_id: str
     agent_label: str
     text: str
+    metadata: NotRequired[ContributionMetadata]
+
+
+class Contribution(SavedContribution):
+    agent_node_id: str
 
 
 class SavedMemory(TypedDict):
@@ -63,11 +66,14 @@ async def list_saved_memory(
         for entry in cast("list[Contribution]", row.contributions):
             agent_node_id = entry["agent_node_id"]
             agent_label = node_labels.get(agent_node_id) or entry["agent_label"].strip()
-            contributions.append({
+            contribution: SavedContribution = {
                 "agent_run_id": entry["agent_run_id"],
                 "agent_label": agent_label if agent_label and agent_label != agent_node_id else "Agent",
                 "text": entry["text"],
-            })
+            }
+            if "metadata" in entry:
+                contribution["metadata"] = entry["metadata"]
+            contributions.append(contribution)
         memories.append({
             "node_id": row.memory_node_id,
             "node_label": node_label if node_label and node_label != row.memory_node_id else "Memory",

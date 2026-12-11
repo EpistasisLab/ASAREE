@@ -15,6 +15,16 @@ export function SavedMemoryPanel({ memories }: { memories: SavedMemory[] | undef
                 <li key={contribution.agent_run_id} className="space-y-1 px-3 py-2 text-sm">
                   <p className="break-words font-medium">{contribution.agent_label}</p>
                   <p className="whitespace-pre-wrap break-words">{contribution.text}</p>
+                  {contribution.metadata && (
+                    <p className="text-xs text-muted-foreground">
+                      {contribution.metadata.output_tokens !== null && `${contribution.metadata.output_tokens.toLocaleString()} output tokens · `}
+                      {contribution.metadata.finish_reason === 'length' || contribution.metadata.finish_reason === 'max_tokens'
+                        ? 'Output limit reached'
+                        : contribution.metadata.finish_reason
+                          ? `Finish reason: ${contribution.metadata.finish_reason}`
+                          : 'Finish reason unavailable'}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>

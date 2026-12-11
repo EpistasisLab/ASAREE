@@ -7,13 +7,16 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from motoro.runner import ReasonActMemoryConfig
 
 import asaree.api.protocols as protocol_api
 import asaree.models.dataset  # noqa: F401 -- registers registered_datasets for experiments' FK
 import asaree.models.experiment  # noqa: F401 -- registers research_experiments for protocols' FK
+from asaree.deps import get_current_user
 from asaree.models.database import dispose_engine, get_session
 from asaree.models.protocol_run import ProtocolRunMemory
 from asaree.models.user import User
@@ -177,6 +180,20 @@ async def test_create_get_and_node_run_progress(owner_id: uuid.UUID, protocol_id
         fetched = await get_protocol_run(db, run_id)
         assert fetched is not None
         assert fetched.status == "pending"
+
+
+async def test_memory_preset_limits_come_from_the_loaded_motoro() -> None:
+    app = FastAPI()
+    app.include_router(protocol_api.router, prefix="/api")
+    app.dependency_overrides[get_current_user] = lambda: User()
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/protocols/memory-preset-limits")
+    assert response.status_code == 200
+    assert response.json() == {
+        "short_summary": ReasonActMemoryConfig(preset="short_summary").max_output_tokens,
+        "summary": ReasonActMemoryConfig(preset="summary").max_output_tokens,
+    }
 
 
 def test_test_run_response_accepts_projected_resource_usage() -> None:

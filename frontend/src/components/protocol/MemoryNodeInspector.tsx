@@ -1,4 +1,6 @@
+import { useQuery } from '@tanstack/react-query'
 import { BrainCircuit } from 'lucide-react'
+import { ApiError, protocolsApi } from '@/api/client'
 import { nodeAccent } from '@/lib/nodeAccent'
 import { memoryBehaviorLabels, memoryPresetLabels } from '@/lib/memoryFactors'
 import { Label } from '@/components/ui/label'
@@ -19,6 +21,21 @@ export function MemoryNodeInspector({ node, recipients, onChange, onDelete, onCl
   const { data } = node
   const preset = data.config?.preset
   const bound = !!data.factor_bindings?.['config.preset']
+  const limits = useQuery({
+    queryKey: ['protocols', 'memory-preset-limits'],
+    queryFn: ({ signal }) => protocolsApi.getMemoryPresetLimits(signal),
+    enabled: !!preset && !bound,
+  })
+  const limit = preset ? limits.data?.[preset] : undefined
+  const limitText = limit === undefined ? undefined : `Up to ${limit.toLocaleString()} tokens`
+  let summaryDescription = 'Select a summary preset to configure this Memory node.'
+  if (bound) {
+    summaryDescription = 'The Memory levels factor sets summary detail.'
+  } else if (preset === 'short_summary') {
+    summaryDescription = limitText ? `${limitText} for key facts, decisions, and tool outcomes.` : 'Keeps key facts, decisions, and tool outcomes.'
+  } else if (preset === 'summary') {
+    summaryDescription = limitText ? `${limitText}, with more room for evidence and unresolved work.` : 'Keeps more detail on evidence and unresolved work.'
+  }
   const behavior = data.factor_bindings?.['config.behavior'] ? data.config?.behavior : undefined
   const scope = recipients.length > 1 ? 'Shared memory' : recipients.length === 1 ? 'Private memory' : 'Connect Memory to an Agent.'
 
@@ -54,9 +71,19 @@ export function MemoryNodeInspector({ node, recipients, onChange, onDelete, onCl
             onClick={() => onChange(node.id, { ...data, config: { ...data.config, preset: value } })}
           >{memoryPresetLabels[value]}</Button>)}
         </div>
-        <p className="text-xs text-muted-foreground">
-          {bound ? 'The Memory levels factor sets summary detail.' : !preset ? 'Select a summary preset to configure this Memory node.' : preset === 'short_summary' ? 'Up to 256 tokens for key facts, decisions, and tool outcomes.' : 'Up to 1,024 tokens, with more room for evidence and unresolved work.'}
-        </p>
+        <p className="text-xs text-muted-foreground">{summaryDescription}</p>
+        {preset && !bound && limit === undefined && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            {limits.isFetching ? (
+              <span role="status">Loading token limit…</span>
+            ) : (
+              <>
+                <span role="status">Couldn’t load the token limit{limits.error instanceof ApiError ? ` (HTTP ${limits.error.status})` : ''}.</span>
+                <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => void limits.refetch()}>Retry</Button>
+              </>
+            )}
+          </div>
+        )}
       </div>
     </NodeInspectorDialog>
   )

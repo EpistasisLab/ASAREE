@@ -100,6 +100,7 @@ from asaree.services.model_config import build_model_config
 from asaree.services.persona_factors import validate_persona_factors
 from asaree.services.protocol_memory import (
     MEMORY_BEHAVIOR_PATH,
+    Contribution,
     initialize_memory,
     publish_memory,
     read_memory,
@@ -4537,12 +4538,19 @@ async def _run_agent_node(
             memory is not None and memory.share_contributions and result.status == RunStatus.COMPLETED
             and not result.error and result.memory_contribution
         ):
-            await publish_memory(protocol_run_id, memory.node_id, {
+            contribution: Contribution = {
                 "agent_node_id": node["id"],
                 "agent_run_id": str(run.id),
                 "agent_label": str((node.get("data") or {}).get("label") or node["id"]),
                 "text": result.memory_contribution,
-            })
+            }
+            metadata = getattr(result, "memory_contribution_metadata", None)
+            if metadata is not None:
+                contribution["metadata"] = {
+                    "output_tokens": metadata.output_tokens,
+                    "finish_reason": metadata.finish_reason,
+                }
+            await publish_memory(protocol_run_id, memory.node_id, contribution)
     except TimeoutError:
         return None, f"run exceeded its {timeout}s execution budget", run.id, None
     except Exception as e:  # noqa: BLE001 -- same boundary reasoning as execute_run_task

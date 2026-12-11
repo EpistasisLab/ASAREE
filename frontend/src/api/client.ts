@@ -30,7 +30,7 @@ import type {
 import type { LLMConnectionCheck, LLMProvider, LLMSetting, LLMSettingModelsResponse, ModelCapabilities, ModelMetadata, ResolvedSampling } from '@/types/llmSettings'
 import type { McpOAuthAuthorization, McpServer } from '@/types/mcpServers'
 import type { OkfBundle, OkfDocument } from '@/types/okf'
-import type { CellRunBatch, DatasetRowSchema, PromptPreview, Protocol, ProtocolGraph, ProtocolRevision, ProtocolRun, TestRun } from '@/types/protocols'
+import type { CellRunBatch, DatasetRowSchema, MemoryPreset, PromptPreview, Protocol, ProtocolGraph, ProtocolRevision, ProtocolRun, TestRun } from '@/types/protocols'
 import type { Run, RunStep } from '@/types/runs'
 import type { Skill, SkillListResponse, SkillUrlPreview } from '@/types/skills'
 import type { StatsAnalysis, StatsSource } from '@/types/stats'
@@ -400,6 +400,7 @@ export const experimentsApi = {
 }
 
 export const protocolsApi = {
+  getMemoryPresetLimits: (signal?: AbortSignal) => request<Record<MemoryPreset, number>>('/protocols/memory-preset-limits', { signal }),
   create: (data: { name: string; description?: string | null; experiment_id?: string | null; graph?: ProtocolGraph }) =>
     request<Protocol>('/protocols', { method: 'POST', body: data }),
   get: (id: string) => request<Protocol>(`/protocols/${id}`),

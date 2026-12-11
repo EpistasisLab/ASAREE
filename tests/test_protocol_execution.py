@@ -2616,8 +2616,9 @@ def test_memory_behavior_factor_requires_three_levels_and_valid_preview_values()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_metadata", [False, True])
 async def test_agent_memory_uses_the_factor_and_attempt_in_the_normal_runner(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, with_metadata: bool,
 ) -> None:
     a, b = _node("a", "agent", label="Researcher"), _node("b", "agent", label="Reviewer")
     memory = _memory_node()
@@ -2642,7 +2643,10 @@ async def test_agent_memory_uses_the_factor_and_attempt_in_the_normal_runner(
             assert reason_act_memory.generate_contribution == (reason_act_memory.shared_context is not None)
             shared = await reason_act_memory.shared_context() if reason_act_memory.shared_context else None
             observations.append((reason_act_memory.generate_contribution, shared))
-        return SimpleNamespace(status="completed", error=None, memory_contribution="The units are kilograms.")
+        result = SimpleNamespace(status="completed", error=None, memory_contribution="The units are kilograms.")
+        if with_metadata:
+            result.memory_contribution_metadata = SimpleNamespace(output_tokens=384, finish_reason="length")
+        return result
 
     monkeypatch.setattr(pe, "_resolve_agent_fields", AsyncMock(return_value={
         "tool_config": {}, "model_config": SimpleNamespace(model_dump=lambda **_: {}),
@@ -2671,6 +2675,9 @@ async def test_agent_memory_uses_the_factor_and_attempt_in_the_normal_runner(
         assert error is None
 
     await run(a, attempt_id, True)
+    assert notes[(attempt_id, "memory")][0].get("metadata") == (
+        {"output_tokens": 384, "finish_reason": "length"} if with_metadata else None
+    )
     await run(b, attempt_id, True)
     await run(a, other_replicate_id, True)
     await run(b, retry_id, False)

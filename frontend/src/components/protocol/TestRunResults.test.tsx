@@ -42,7 +42,10 @@ describe('TestRunResults', () => {
       memories: [
         {
           node_id: 'memory-1', node_label: 'Published notes',
-          contributions: [{ agent_run_id: 'agent-run-id', agent_label: 'Published Analyst', text: 'Found the baseline.' }],
+          contributions: [{
+            agent_run_id: 'agent-run-id', agent_label: 'Published Analyst', text: 'Found the baseline.',
+            metadata: { output_tokens: 384, finish_reason: 'length' },
+          }],
         },
         { node_id: 'memory-2', node_label: 'Spare notes', contributions: [] },
       ],
@@ -52,6 +55,7 @@ describe('TestRunResults', () => {
     fireEvent.click(within(memory).getByText('Published notes'))
     expect(within(memory).getByText('Published Analyst')).toBeVisible()
     expect(within(memory).getByText('Found the baseline.')).toBeVisible()
+    expect(within(memory).getByText('384 output tokens · Output limit reached')).toBeVisible()
     expect(memory).not.toHaveTextContent(/memory-1|agent-run-id|Draft/)
     fireEvent.click(within(memory).getByText('Spare notes'))
     expect(within(memory).getByText('No contributions recorded.')).toBeVisible()

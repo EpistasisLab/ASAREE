@@ -359,9 +359,9 @@ describe('ProtocolCanvas connector adds', () => {
 
     fireEvent.doubleClick(screen.getByTestId('rf__node-memory'))
     const memory = within(await screen.findByRole('dialog'))
-    expect(memory.getByText(/One concise paragraph/)).toBeInTheDocument()
+    expect(memory.getByText(/Up to one paragraph/)).toBeInTheDocument()
     await user.click(memory.getByRole('button', { name: 'Summary' }))
-    expect(memory.getByText(/Three to four paragraphs/)).toBeInTheDocument()
+    expect(memory.getByText(/Up to four paragraphs/)).toBeInTheDocument()
     expect(memory.getByRole('list', { name: 'Recent turns by Agent' })).toHaveTextContent('Writer · 5 recent turns')
     expect(memory.getByRole('list', { name: 'Recent turns by Agent' })).toHaveTextContent('Reviewer · 10 recent turns')
     await user.click(memory.getByRole('button', { name: 'Reason + Act settings for Writer' }))

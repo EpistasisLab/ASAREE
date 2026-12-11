@@ -9,8 +9,8 @@ import type { MemoryNodeData, ProtocolNode } from '@/types/protocols'
 
 const ACCENT = nodeAccent('memory')
 const SUMMARY_DESCRIPTIONS = {
-  short_summary: 'One concise paragraph with the key finding and its context.',
-  summary: 'Three to four paragraphs covering key findings, evidence, and open questions.',
+  short_summary: 'Key outcome and essential caveats · Up to one paragraph',
+  summary: 'Outcome, evidence, decisions, and open work · Up to four paragraphs',
 }
 
 export function MemoryNodeInspector({ node, recipients, onChange, onDelete, onClose }: {

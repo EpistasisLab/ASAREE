@@ -32,8 +32,30 @@ describe('Pattern factors', () => {
     const fields = factorCreationFields(graph.nodes, graph.edges)
     const whole = fields.find((field) => field.fieldPath === 'pattern_override')!
     expect(whole).toMatchObject({ nodeId: 'agent', fieldLabel: 'Pattern levels', connectorFactor: { kind: 'pattern', nodeId: 'pattern', agentId: 'agent' }, pickerGroup: { id: 'agent', category: 'Pattern', componentId: 'pattern', componentLabel: 'Reason + Act' } })
-    expect(fields.filter((field) => field.nodeId === 'pattern')).toHaveLength(4)
+    expect(fields.filter((field) => field.nodeId === 'pattern').map((field) => field.fieldPath)).toEqual([
+      'config.max_iterations',
+    ])
     expect(fields.filter((field) => field.nodeId === 'pattern').every((field) => field.connectorFactor?.kind === 'pattern')).toBe(true)
+  })
+
+  it('resaves Reason + Act pattern levels with full tool results', async () => {
+    const save = vi.fn().mockResolvedValue(undefined)
+    const nextGraph = { ...graph, nodes: [pattern, { ...agent, data: { ...agent.data, factor_bindings: { pattern_override: 'Patterns' } } }] }
+    const makeLevel = (window: number | null, format: string) => ({
+      execution_pattern: 'reason_act',
+      pattern_params: { reason_act: {
+        ...defaultReasonActPatternNodeData().config, scratchpad_window: window, observation_format: format,
+      } },
+    })
+    render(<PatternFactorDialog {...props} graph={nextGraph} onSave={save} factors={[{
+      name: 'Patterns', level_type: 'pattern', levels: [makeLevel(5, 'summarized'), makeLevel(null, 'raw')],
+    }]} />)
+    expect(screen.queryByText(/recent turns/i)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save factor' }))
+    await waitFor(() => expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ levels: [makeLevel(5, 'raw'), makeLevel(10, 'raw')] }),
+      'pattern_override', 'agent', 'Patterns',
+    ))
   })
 
   it.each(['pattern_reason_act', 'pattern_single_agent_baseline'] as const)('seeds %s and its alternate and saves on the Agent', async (type) => {
@@ -72,7 +94,8 @@ describe('Pattern factors', () => {
   it('requires an Agent for Pattern levels while permitting orphan parameter factors', () => {
     render(<PatternFactorDialog {...props} graph={{ nodes: [pattern], edges: [] }} />)
     expect(screen.getByRole('status')).toHaveTextContent('Connect this node to an Agent')
-    fireEvent.click(screen.getByRole('button', { name: 'Include scratchpad' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Max iterations' }))
+    fireEvent.change(screen.getByLabelText('Level 2 value'), { target: { value: '15' } })
     expect(screen.getByRole('button', { name: 'Save factor' })).toBeEnabled()
   })
 

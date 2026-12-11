@@ -1,9 +1,12 @@
 import { useState } from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { protocolsApi } from '@/api/client'
+import { defaultAgentNodeData, defaultMemoryNodeData } from '@/types/protocols'
 import type { TestRun } from '@/types/protocols'
-import { ReopenTestRunResultsButton, TestRunResults } from './TestRunResults'
+import { ProtocolTestRunResults, ReopenTestRunResultsButton, TestRunResults } from './TestRunResults'
 
 const producer = { binding_id: 'runtime', producer_id: 'asaree.runtime', kind: 'runtime' as const, version: '1' }
 
@@ -37,6 +40,35 @@ function testRun(overrides: Partial<TestRun> = {}): TestRun {
 }
 
 describe('TestRunResults', () => {
+  it('shows saved contributions under the Memory and Agent names from the tested run', () => {
+    render(<TestRunResults run={testRun({
+      memories: [
+        {
+          node_id: 'memory-1', node_label: 'Published notes',
+          connected_agent_labels: ['Published Analyst', 'Reviewer'],
+          contributions: [{
+            agent_run_id: 'agent-run-id', agent_label: 'Published Analyst', text: 'Found the baseline.',
+            metadata: { output_tokens: 384, finish_reason: 'length' },
+          }],
+        },
+        { node_id: 'memory-2', node_label: 'Spare notes', connected_agent_labels: ['Reviewer'], contributions: [] },
+      ],
+    })} nodeNames={new Map([['memory-1', 'Draft notes'], ['agent-1', 'Draft Analyst']])} onClose={vi.fn()} />)
+
+    const memory = screen.getByRole('region', { name: 'Memory' })
+    expect(within(memory).getByText('Shared with Published Analyst, Reviewer')).toBeVisible()
+    expect(within(memory).getByText('Private to Reviewer')).toBeVisible()
+    fireEvent.click(within(memory).getByText('Published notes'))
+    const author = within(memory).getByText('Published Analyst')
+    expect(author).toBeVisible()
+    expect(author.closest('p')?.querySelector('.lucide-bot')).toBeInTheDocument()
+    expect(within(memory).getByText('Found the baseline.')).toBeVisible()
+    expect(within(memory).getByText('384 output tokens · Output limit reached')).toBeVisible()
+    expect(memory).not.toHaveTextContent(/memory-1|agent-run-id|Draft/)
+    fireEvent.click(within(memory).getByText('Spare notes'))
+    expect(within(memory).getByText('No contributions recorded.')).toBeVisible()
+  })
+
   it('distinguishes bypassed nodes from completed execution', () => {
     render(<TestRunResults run={testRun({
       status: 'completed',
@@ -47,7 +79,7 @@ describe('TestRunResults', () => {
         },
         started_at: null, completed_at: null, cancel_requested_at: null,
       },
-    })} onClose={vi.fn()} />)
+    })} nodeNames={new Map([['active', 'Analyst'], ['observer', 'Reviewer']])} onClose={vi.fn()} />)
 
     const progress = screen.getByRole('region', { name: 'Node progress' })
     expect(within(progress).getByText('Bypassed')).toBeInTheDocument()
@@ -109,6 +141,99 @@ describe('TestRunResults', () => {
     expect(within(progress).getAllByText(/^(Lead|Researcher)$/).map((node) => node.textContent)).toEqual(['Lead', 'Researcher'])
     expect(within(progress).queryByText('OpenAI')).not.toBeInTheDocument()
     expect(within(progress).getByText('Available')).toBeInTheDocument()
+  })
+
+  it('names and groups nodes from the tested revision after the draft changes', () => {
+    render(<TestRunResults run={testRun({
+      execution_summary: {
+        nodes: [
+          { id: 'published-parent-id', type: 'agent', label: 'Original Lead' },
+          { id: 'published-reviewer-id', type: 'sub_agent', label: 'Original Reviewer' },
+          { id: 'published-tool-id', type: 'tool_step', label: 'Fetch report' },
+          { id: 'published-model-id', type: 'model_openai', label: 'Published model' },
+        ],
+        node_runs: {
+          'published-parent-id': { status: 'completed', output_text: null },
+          'published-reviewer-id': { status: 'skipped', output_text: null },
+          'published-tool-id': { status: 'completed', output_text: null },
+          'published-model-id': { status: 'completed', output_text: null },
+          'unknown-node-id': { status: 'completed', output_text: null },
+        },
+        started_at: null, completed_at: null, cancel_requested_at: null,
+      },
+    })} nodeNames={new Map([['published-parent-id', 'Renamed Lead']])} onClose={vi.fn()} />)
+
+    const progress = within(screen.getByRole('region', { name: 'Node progress' }))
+    expect(progress.getByText('Original Lead')).toBeInTheDocument()
+    expect(progress.getByText('Original Reviewer')).toBeInTheDocument()
+    expect(progress.getByText('Tool steps')).toBeInTheDocument()
+    expect(progress.getByText('Fetch report')).toBeInTheDocument()
+    expect(progress.queryByText('Other nodes')).not.toBeInTheDocument()
+    expect(progress.queryByText(/Renamed Lead|Published model|published-.*-id|unknown-node-id/)).not.toBeInTheDocument()
+  })
+
+  it('loads the tested revision when the run response has no node metadata', async () => {
+    const getRevision = vi.spyOn(protocolsApi, 'getRevision').mockResolvedValue({
+      id: 'revision-1', protocol_id: 'protocol-1', revision: 1, published_at: '2026-09-16T12:00:00Z',
+      graph: {
+        nodes: [
+          { id: 'agent-1', type: 'agent', position: { x: 0, y: 0 }, data: defaultAgentNodeData('Published agent') },
+          { id: 'memory-node-id', type: 'memory', position: { x: 0, y: 0 }, data: defaultMemoryNodeData() },
+        ],
+        edges: [],
+      },
+    })
+    try {
+      const run = testRun()
+      run.execution_summary.node_runs['memory-node-id'] = { status: 'completed', output_text: null }
+      render(<QueryClientProvider client={new QueryClient()}>
+        <ProtocolTestRunResults run={run} onClose={vi.fn()} />
+      </QueryClientProvider>)
+      const progress = within(await screen.findByRole('region', { name: 'Node progress' }))
+      expect(progress.getByText('Published agent')).toBeInTheDocument()
+      expect(progress.queryByText(/Memory|Canvas node|memory-node-id/)).not.toBeInTheDocument()
+      expect(getRevision).toHaveBeenCalledWith('protocol-1', 'revision-1')
+    } finally {
+      getRevision.mockRestore()
+    }
+  })
+
+  it('loads Memory connections from the tested revision when the result only has the saved notes', async () => {
+    const getRevision = vi.spyOn(protocolsApi, 'getRevision').mockResolvedValue({
+      id: 'revision-1', protocol_id: 'protocol-1', revision: 7, published_at: '2026-09-16T11:59:00Z',
+      graph: {
+        nodes: [
+          { id: 'agent-1', type: 'agent', position: { x: 0, y: 0 }, data: defaultAgentNodeData('Published analyst') },
+          { id: 'agent-2', type: 'agent', position: { x: 0, y: 0 }, data: defaultAgentNodeData('Published reviewer') },
+          { id: 'private-notes', type: 'memory', position: { x: 0, y: 0 }, data: defaultMemoryNodeData() },
+          { id: 'shared-notes', type: 'memory', position: { x: 0, y: 0 }, data: defaultMemoryNodeData() },
+        ],
+        edges: [
+          { id: 'private-1', source: 'private-notes', target: 'agent-1', targetHandle: 'memory' },
+          { id: 'shared-1', source: 'shared-notes', target: 'agent-1', targetHandle: 'memory' },
+          { id: 'shared-2', source: 'shared-notes', target: 'agent-2', targetHandle: 'memory' },
+        ],
+      },
+    })
+    try {
+      const run = testRun({
+        memories: [
+          { node_id: 'private-notes', node_label: 'Personal notes', contributions: [] },
+          { node_id: 'shared-notes', node_label: 'Shared notes', contributions: [] },
+        ],
+      })
+      run.execution_summary.nodes = [{ id: 'agent-1', type: 'agent', label: 'Published analyst' }]
+      render(<QueryClientProvider client={new QueryClient()}>
+        <ProtocolTestRunResults run={run} nodeNames={new Map([['agent-1', 'Draft analyst']])} onClose={vi.fn()} />
+      </QueryClientProvider>)
+
+      const memory = within(await screen.findByRole('region', { name: 'Memory' }))
+      expect(await memory.findByText('Private to Published analyst')).toBeVisible()
+      expect(memory.getByText('Shared with Published analyst, Published reviewer')).toBeVisible()
+      expect(getRevision).toHaveBeenCalledWith('protocol-1', 'revision-1')
+    } finally {
+      getRevision.mockRestore()
+    }
   })
 
   it('collapses node progress and calls an unused Sub-Agent not invoked after the run', async () => {

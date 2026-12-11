@@ -3,7 +3,7 @@ import { PersonaFactorEditor } from './PersonaFactorEditor'
 import type { ModelCapabilities } from '@/types/llmSettings'
 import { SamplingControls } from './SamplingControls'
 import { SubAgentFactorEditor } from './SubAgentFactorEditor'
-import type { ProtocolGraph } from '@/types/protocols'
+import { defaultReasonActPatternNodeData, defaultSingleAgentBaselinePatternNodeData, type ProtocolGraph } from '@/types/protocols'
 import { useEffect, useId, useMemo, useState, type SetStateAction } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Split, X } from 'lucide-react'
@@ -17,6 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { datasetsApi, mcpServersApi } from '@/api/client'
 import { isPromptReferenceField, type PromptReferenceScope } from '@/lib/promptReferences'
+import { normalizeReasonActLevel } from '@/lib/reasonActSettings'
 import { cardAccent, cn, hashToChartHue, HUD_ACCENT_RING_CLASSNAME, PICKER_GROUP_CLASSNAME } from '@/lib/utils'
 import { groupFactorCreationFields, pickToolNamesForServer, selectableMcpServers, type UnboundField } from './bindableFields'
 import { useProviderModels } from './useProviderModels'
@@ -221,7 +222,8 @@ export function PatternLevelRow({ value, onChange }: { value: StructuredLevel; o
   }
 
   function changeSlug(nextSlug: string) {
-    onChange({ execution_pattern: nextSlug, pattern_params: { [nextSlug]: allParams[nextSlug] ?? (nextSlug === 'reason_act' ? { max_iterations: 30, include_scratchpad: true, scratchpad_window: 10, observation_format: 'raw' } : { max_iterations: 10, stop_on_first_success: true }) } })
+    const defaults = nextSlug === 'reason_act' ? defaultReasonActPatternNodeData().config : defaultSingleAgentBaselinePatternNodeData().config
+    onChange({ execution_pattern: nextSlug, pattern_params: { [nextSlug]: allParams[nextSlug] ?? defaults } })
   }
 
   return (
@@ -251,12 +253,6 @@ export function PatternLevelRow({ value, onChange }: { value: StructuredLevel; o
           onChange={(e) => patchParams({ max_iterations: e.target.value === '' ? null : Number(e.target.value) })}
         />
       </div>
-      {slug === 'reason_act' && (
-        <div className="flex items-center justify-between rounded-md border px-2 py-1.5">
-          <Label className="text-xs">Include scratchpad</Label>
-          <Switch size="sm" checked={(params.include_scratchpad as boolean | undefined) ?? true} onCheckedChange={(checked) => patchParams({ include_scratchpad: checked })} />
-        </div>
-      )}
       {slug === 'single_agent_baseline' && (
         <div className="flex items-center justify-between rounded-md border px-2 py-1.5">
           <Label className="text-xs">Stop on first success</Label>
@@ -267,10 +263,6 @@ export function PatternLevelRow({ value, onChange }: { value: StructuredLevel; o
           />
         </div>
       )}
-      {slug === 'reason_act' && <>
-        {(params.include_scratchpad ?? true) && <div className="space-y-1"><Label className="text-xs">Scratchpad window</Label><Input aria-label="Scratchpad window" type="number" min="1" value={(params.scratchpad_window as number | undefined) ?? ''} onChange={(event) => patchParams({ scratchpad_window: event.target.value === '' ? null : Number(event.target.value) })} /></div>}
-        <div className="space-y-1"><Label className="text-xs">Observation format</Label><Select value={String(params.observation_format ?? 'raw')} onValueChange={(value) => value && patchParams({ observation_format: value })}><SelectTrigger className="w-full"><SelectValue>{String(params.observation_format ?? 'raw')}</SelectValue></SelectTrigger><SelectContent><SelectItem value="raw">raw</SelectItem><SelectItem value="summarized">summarized</SelectItem></SelectContent></Select></div>
-      </>}
     </div>
   )
 }
@@ -680,7 +672,7 @@ function StandardFactorEditorDialog({
         : (draftLevels as string[]).flatMap((level, index) => (index === 0 && hasCanvasBaseline) || level.trim() ? [index] : [])
     const parsedLevels =
       isStructuredLevelType(draftLevelType)
-        ? draftLevels
+        ? draftLevelType === 'pattern' ? draftLevels.map(normalizeReasonActLevel) : draftLevels
         : draftLevelType === 'boolean'
           ? [false, true]
           : selectedIndexes.map((index) => parseLevelValue((draftLevels as string[])[index], draftLevelType))
@@ -771,7 +763,11 @@ function StandardFactorEditorDialog({
                       : 'No matching fields.'}
                   </p>
                 )}
-                {fieldGroups.map((group) => <details key={`${group.id}:${!!search.trim()}:${canvasAgentCount < 2}`} open={canvasAgentCount < 2 || !!search.trim()} className={PICKER_GROUP_CLASSNAME}>
+                {fieldGroups.map((group) => <details
+                  key={`${group.id}:${!!search.trim()}:${canvasAgentCount < 2}`}
+                  open={canvasAgentCount < 2 || !!search.trim() || group.connectors.some((connector) => connector.label === 'Memory')}
+                  className={PICKER_GROUP_CLASSNAME}
+                >
                   <summary className="cursor-pointer rounded-t-md bg-muted/30 px-3 py-2 text-sm font-semibold">{group.label}<span className="ml-2 text-xs font-normal text-muted-foreground">{group.connectors.reduce((count, connector) => count + connector.components.reduce((total, component) => total + component.fields.length, 0), 0)} options</span></summary>
                   <div className="space-y-3 p-2">{group.connectors.map((connector) => <section key={connector.label} aria-label={`${group.label} › ${connector.label}`}>
                     <h3 className="px-2 py-1 text-sm font-medium text-primary">{connector.label}</h3>

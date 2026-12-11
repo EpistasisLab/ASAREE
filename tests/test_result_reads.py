@@ -32,7 +32,7 @@ from asaree.models.factorial_replicate_result import FactorialReplicateResult
 from asaree.models.factorial_row_result import FactorialRowResult
 from asaree.models.protocol import Protocol
 from asaree.models.protocol_revision import ProtocolRevision
-from asaree.models.protocol_run import ProtocolRun
+from asaree.models.protocol_run import ProtocolRun, ProtocolRunMemory
 from asaree.models.result_job import ResultJobMember
 from asaree.models.result_read_model import ResultRefresh
 from asaree.models.user import User
@@ -84,6 +84,53 @@ def scope(**changes):
         row_plan=None,
     )
     return ResultScope(**(values | changes))
+
+
+async def test_attempt_memory_is_read_after_scope_check_with_friendly_fallbacks():
+    attempt_id = uuid.uuid4()
+    selected = scope(graph={
+        "nodes": [
+            {"id": "memory-id", "type": "memory", "data": {"label": "Notes"}},
+            {"id": "reader-id", "type": "agent", "data": {"label": "Reader"}},
+            {"id": "reviewer-id", "type": "sub_agent", "data": {"label": "Reviewer"}},
+        ],
+        "edges": [
+            {"source": "memory-id", "target": target, "targetHandle": "memory"}
+            for target in ("reader-id", "reviewer-id", "reader-id")
+        ],
+    })
+    db = AsyncMock()
+    result = MagicMock()
+    db.execute.return_value = result
+    result.mappings.return_value.one_or_none.return_value = None
+    with pytest.raises(ValueError, match="attempt_not_found"):
+        await read_attempt_detail(db, selected, attempt_id)
+    db.scalars.assert_not_awaited()
+
+    result.mappings.return_value.one_or_none.return_value = {
+        "id": attempt_id, "status": "completed", "usage_summary": None,
+        "protocol_revision_id": selected.protocol_revision_id,
+    }
+    db.scalars.return_value = [ProtocolRunMemory(
+        protocol_run_id=attempt_id,
+        memory_node_id="memory-id",
+        preset="short_summary",
+        contributions=[{
+            "agent_node_id": "agent-id", "agent_run_id": "agent-run", "agent_label": "agent-id", "text": "A finding.",
+            "metadata": {"output_tokens": 384, "finish_reason": "length"},
+        }],
+    )]
+    detail = await read_attempt_detail(db, selected, attempt_id)
+
+    assert set(db.scalars.await_args.args[0].compile().params.values()) == {attempt_id}
+    assert detail["memories"] == [{
+        "node_id": "memory-id", "node_label": "Notes",
+        "connected_agent_labels": ["Reader", "Reviewer"],
+        "contributions": [{
+            "agent_run_id": "agent-run", "agent_label": "Agent", "text": "A finding.",
+            "metadata": {"output_tokens": 384, "finish_reason": "length"},
+        }],
+    }]
 
 
 @pytest.mark.parametrize('mode', ['no-design', 'pinned-design', 'legacy', 'legacy-sql-null', 'invalid-design'])
@@ -976,7 +1023,13 @@ async def test_row_neighbors_follow_replicate_then_source_row_order(results_db):
 
 
 async def test_current_attempt_history_and_rerun_rollups(results_db):
+    from dataclasses import replace
+
     db, selected, cell, user = results_db
+    selected = replace(selected, graph={"nodes": [
+        {"id": "agent", "type": "agent", "data": {"label": "Researcher"}},
+        {"id": "memory-id", "type": "memory", "data": {"label": "Research notes"}},
+    ]})
     parent = FactorialReplicateResult(cell_id=cell.id, replicate_number=1, replicate_label="same-label")
     db.add(parent)
     await db.flush()
@@ -998,6 +1051,18 @@ async def test_current_attempt_history_and_rerun_rollups(results_db):
         db.add(run)
         await db.flush()
         ids.append(run.id)
+    db.add(ProtocolRunMemory(
+        protocol_run_id=ids[0],
+        memory_node_id="memory-id",
+        preset="short_summary",
+        contributions=[{
+            "agent_node_id": "agent",
+            "agent_run_id": "agent-run",
+            "agent_label": "agent",
+            "text": "Only the first Attempt saved this.",
+        }],
+    ))
+    await db.flush()
     page = await read_executions(db, selected)
     assert len(page["items"]) == 1
     assert page["items"][0]["run_id"] == str(ids[-1])
@@ -1010,6 +1075,15 @@ async def test_current_attempt_history_and_rerun_rollups(results_db):
     assert next_page["items"][0]["run_id"] == str(ids[0])
     detail = await read_attempt_detail(db, selected, ids[0])
     assert len(detail["node_runs"]["agent"]["output_text"]) == 4096
+    assert detail["memories"] == [{
+        "node_id": "memory-id",
+        "node_label": "Research notes",
+        "connected_agent_labels": [],
+        "contributions": [{
+            "agent_run_id": "agent-run", "agent_label": "Researcher", "text": "Only the first Attempt saved this.",
+        }],
+    }]
+    assert (await read_attempt_detail(db, selected, ids[1]))["memories"] == []
     messages = await read_conversation(db, selected, ids[0], limit=1)
     assert messages["items"][0]["truncated"] is True
     assert len(messages["items"][0]["preview"]) == 4096

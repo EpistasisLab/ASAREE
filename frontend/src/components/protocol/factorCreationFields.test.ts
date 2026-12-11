@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Edge, Node } from '@xyflow/react'
-import { factorCreationFields, groupFactorCreationFields } from './bindableFields'
+import { factorCreationFields, factorEditorField, groupFactorCreationFields } from './bindableFields'
 
 it('sorts agent groups, component groups, and factor choices alphabetically', () => {
   const nodes: Node[] = [
@@ -37,7 +37,7 @@ it('uses connector labels for every model and MCP family and orders components a
   const connectors = groups[0].connectors
   expect(connectors.map((connector) => connector.label)).toEqual(['Agent', 'Model', 'Pattern', 'Tools'])
   expect(connectors.find((connector) => connector.label === 'Model')?.components.map((component) => component.label)).toEqual(['model_anthropic', 'model_azure_foundry', 'model_local', 'model_openai', 'model_openrouter'])
-  expect(connectors.find((connector) => connector.label === 'Pattern')?.components[0].fields.map((field) => field.fieldLabel)).toEqual(['Include scratchpad', 'Max iterations', 'Observation format', 'Scratchpad window'])
+  expect(connectors.find((connector) => connector.label === 'Pattern')?.components[0].fields.map((field) => field.fieldLabel)).toEqual(['Max iterations'])
 })
 
 it('routes both knowledge kinds through the dialog and offers connector modes once per agent', () => {
@@ -51,4 +51,18 @@ it('routes both knowledge kinds through the dialog and offers connector modes on
   expect(fields.map((field) => field.fieldLabel)).toEqual(['This knowledge on/off', 'Knowledge levels', 'All knowledge on/off', 'This knowledge on/off'])
   expect(fields.every((field) => field.pickerGroup?.category === 'Knowledge')).toBe(true)
   expect(fields.filter((field) => field.connectorFactor?.agentId === 'agent')).toHaveLength(2)
+})
+
+it('offers two Memory factor types and still resolves a saved Memory behavior factor for editing', () => {
+  const memory: Node = { id: 'memory', type: 'memory', position: { x: 0, y: 0 }, data: { label: 'Memory' } }
+  expect(factorCreationFields([memory], []).map((field) => field.fieldLabel)).toEqual(['Memory on/off', 'Memory levels'])
+
+  const behavior = {
+    name: 'Saved Memory behavior',
+    level_type: 'string' as const,
+    levels: ['rolling_summary_and_sharing', 'scratchpad_only', 'rolling_summary'],
+  }
+  const boundMemory = { ...memory, data: { ...memory.data, factor_bindings: { 'config.behavior': behavior.name } } }
+  expect(factorCreationFields([boundMemory], [])).toEqual([])
+  expect(factorEditorField([boundMemory], [], behavior)?.connectorFactor).toMatchObject({ kind: 'memory', memoryPath: 'config.behavior' })
 })

@@ -28,9 +28,9 @@ from asaree.services.llm_model_discovery import discover_models
 from asaree.services.provider_config import make_provider_config, provider_config
 from asaree.services.user_llm_settings import encrypt
 
-MOTORO_VERSION = "0.16.0"
-MOTORO_TAG = "v0.16.0"
-MOTORO_COMMIT = "07d3849f6e6f3fd80590629ca3ca249415a3a27a"
+MOTORO_VERSION = "0.18.0"
+MOTORO_TAG = "v0.18.0"
+MOTORO_COMMIT = "35c2b22289b443d2c6892153c1c1a1c5a8962589"
 PROVIDERS = ["anthropic", "openai", "azure_foundry", "openrouter", "local"]
 OWNER = uuid.UUID("11111111-1111-1111-1111-111111111111")
 SECRET = "provider-secret-for-tests"

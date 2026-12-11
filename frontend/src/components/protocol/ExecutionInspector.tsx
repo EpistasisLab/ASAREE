@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Coins, CircleDollarSign, Clock3 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Coins, CircleDollarSign, Clock3, X } from 'lucide-react'
 import { experimentsApi, type ResultsScope } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -19,6 +19,7 @@ import { ExecutionRows } from './ExecutionBrowser'
 import { formatUsageValue, runtimeUsageMetricKeys, usageMetricLabels, type UsageMetric } from '@/lib/resultUsage'
 import { ResultsInspectorSplit } from './ResultsInspectorSplit'
 import { ReplicateUsageDistribution } from './ReplicateUsageDistribution'
+import { SavedMemoryPanel } from './SavedMemoryPanel'
 
 const usageMetricIcons = { total_tokens: Coins, cost_usd: CircleDollarSign, duration_seconds: Clock3 }
 const usageMetricOrder: string[] = ['total_tokens', 'cost_usd', 'duration_seconds']
@@ -34,6 +35,7 @@ function attemptAsReplicate(slot: ExecutionSlot, detail: AttemptDetail): ResultR
   const nodes: ResultNodeRun[] = Object.entries(detail.node_runs).filter(([, node]) =>
     !!node.run_id || !!node.output_text || !!node.error || ['running', 'failed', 'cancelled'].includes(node.status),
   ).map(([id, node]) => ({ node_id: id, node_label: detail.node_labels[id] ?? id, status: node.status,
+    node_type: detail.node_types?.[id],
     bypassed: node.bypassed, output_text: node.output_text ?? null, error: node.error ?? null,
     agent_run_id: node.run_id ?? null, input_tokens: usage?.by_node?.[id]?.input_tokens ?? null, output_tokens: usage?.by_node?.[id]?.output_tokens ?? null, total_tokens: usage?.by_node?.[id]?.total_tokens ?? null, cost_usd: usage?.by_node?.[id]?.cost_usd ?? null,
     unresolved_reference_labels: (node.unresolved_references ?? []).map(ref => typeof ref === 'string' ? detail.node_labels[ref] ?? ref : String(ref)),
@@ -107,7 +109,9 @@ function SlotInspector({ experimentId, slotId, scope, onClose, onBackToCell, onS
   return <aside className={`${embedded ? 'relative h-full min-h-0 min-w-0' : 'absolute inset-0 z-20'} @container flex flex-col overflow-y-auto border-l bg-card p-3`} aria-label="Result details">
     <div className="mb-3 flex items-center justify-between gap-2">
       {onBackToCell && <Button variant="outline" size="xs" className={embedded ? '@min-[800px]/inspectors:hidden' : undefined} onClick={onBackToCell}>Back to cell</Button>}
-      <Button variant="ghost" size="xs" className="ml-auto" onClick={onClose}>{embedded ? 'Close replicate' : 'Close'}</Button>
+      <Button variant="outline" size="icon" className="ml-auto" aria-label="Close replicate" onClick={onClose}>
+        <X className="size-4" aria-hidden="true" />
+      </Button>
     </div>
     <div className="-mx-3 mb-4 shrink-0 border-b bg-muted/20 px-3 pb-4 pt-2">
       <div className={onSelectSlot ? `grid grid-cols-[2rem_minmax(0,1fr)_2rem] items-stretch gap-2 ${embedded ? '@min-[800px]/inspectors:grid-cols-1' : ''}` : ''}>
@@ -141,6 +145,7 @@ function SlotInspector({ experimentId, slotId, scope, onClose, onBackToCell, onS
     {(history.isPending || detail.isPending && !!runId) && <Skeleton className="my-3 h-32" />}
     {(history.error || detail.error) && <p role="alert" className="text-xs text-destructive">{history.error?.message ?? detail.error?.message}</p>}
     {slot && detail.data && <div className="mt-3"><ReplicateResultDetail replicate={attemptAsReplicate(slot, detail.data)} metricKeys={Object.keys(summary.data?.metric_types ?? {})} metricTypes={summary.data?.metric_types ?? {}} metricLabels={summary.data?.metric_labels} usageMetricKeys={usageMetricKeys} executionContext={{ experimentId, runId: detail.data.run_id, scope }} />
+      <SavedMemoryPanel key={detail.data.run_id} memories={detail.data.memories} />
       <Button size="xs" variant="outline" className="my-3" onClick={() => setEvidenceOpen(value => !value)}>{evidenceOpen ? 'Hide recorded JSON' : 'View complete recorded JSON'}</Button>
       {evidenceOpen && runId && <RecordedEvidence key={runId} experimentId={experimentId} runId={runId} scope={scope} />}
       <Button size="xs" variant="outline" className="my-3" onClick={() => setConversationOpen(value => !value)}>{conversationOpen ? 'Hide conversation' : 'View conversation'}</Button>
@@ -177,7 +182,14 @@ export function ExecutionInspector({ experimentId, experiment, selection, onClos
   if (selection.type === 'cell') return <CellInspector key={`${JSON.stringify(scope)}:${selection.cellId ?? selection.cellLabel}`} experimentId={experimentId} selection={selection} scope={scope} onClose={onClose} usageMetricKeys={usageMetricKeys} />
   const slotId = selection.type === 'execution' ? selection.slotId : selection.type === 'row' ? selection.rowResultId : lookup.data?.slot_id
   if (slotId) return <SlotInspector key={`${JSON.stringify(scope)}:${slotId}`} experimentId={experimentId} slotId={slotId} scope={scope} onClose={onClose} usageMetricKeys={usageMetricKeys} />
-  return <aside className="absolute inset-0 z-20 bg-card p-3"><Button size="xs" onClick={onClose}>Close</Button><p className="mt-2 text-xs">{lookup.isFetching ? 'Loading result…' : lookup.error?.message ?? 'Expand the cell to inspect a replicate.'}</p></aside>
+  return <aside className="absolute inset-0 z-20 bg-card p-3">
+    <div className="flex justify-end">
+      <Button variant="outline" size="icon" aria-label="Close replicate" onClick={onClose}>
+        <X className="size-4" aria-hidden="true" />
+      </Button>
+    </div>
+    <p className="mt-2 text-xs">{lookup.isFetching ? 'Loading result…' : lookup.error?.message ?? 'Expand the cell to inspect a replicate.'}</p>
+  </aside>
 }
 
 function CellInspector({ experimentId, selection, scope, onClose, usageMetricKeys }: { experimentId: string; selection: Extract<ResultsSelection, { type: 'cell' }>; scope: ResultsScope; onClose: () => void; usageMetricKeys: Record<string, UsageMetric> }) {
@@ -231,7 +243,13 @@ function CellInspectorContent({ experimentId, selection, scope, onClose, onSelec
   const usageLabels = usageMetricLabels(!!cell.data?.total && (cell.data.counts?.completed ?? 0) >= cell.data.total)
   return <ResultsInspectorSplit replicate={slot ? <SlotInspector key={slot} embedded experimentId={experimentId} slotId={slot} scope={scope} usageMetricKeys={usageMetricKeys} onClose={() => setSlot(undefined)}
     onBackToCell={() => setSlot(undefined)} onSelectSlot={range || executionSearch ? undefined : setSlot} /> : undefined}>
-    <aside ref={listPanel} className={`@container min-h-0 min-w-0 overflow-y-auto border-l bg-card p-3 ${slot ? 'hidden @min-[800px]/inspectors:block' : ''}`} aria-label="Cell result details"><div className="mb-3 flex items-center justify-between gap-2"><p className="text-xs text-muted-foreground">Results / Cell</p><Button size="xs" variant="ghost" onClick={onClose}>Close</Button></div>
+    <aside ref={listPanel} className={`@container min-h-0 min-w-0 overflow-y-auto border-l bg-card p-3 ${slot ? 'hidden @min-[800px]/inspectors:block' : ''}`} aria-label="Cell result details">
+    <div className="mb-3 flex items-center justify-between gap-2">
+      <p className="text-xs text-muted-foreground">Results / Cell</p>
+      <Button variant="outline" size="icon" aria-label="Close cell" onClick={onClose}>
+        <X className="size-4" aria-hidden="true" />
+      </Button>
+    </div>
     {cell.isPending && <Skeleton className="h-24" />}
     {cell.data && <>
       <div className="-mx-3 mb-4 grid grid-cols-[2rem_minmax(0,1fr)_2rem] items-stretch gap-2 border-b bg-muted/20 px-3 pb-4 pt-2">

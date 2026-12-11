@@ -42,6 +42,7 @@ from asaree.services.protocol_failures import (
     is_generic_run_error,
     summarize_node_failures,
 )
+from asaree.services.protocol_memory import list_saved_memory
 
 PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
@@ -1262,10 +1263,17 @@ async def read_attempt_detail(db: AsyncSession, scope: ResultScope, run_id: uuid
     run = (await db.execute(query)).mappings().one_or_none()
     if run is None:
         raise RunResultsProjectionError("attempt_not_found")
+    node_labels = _node_labels(scope.graph)
     detail = {
         **dict(run),
         "run_id": str(run["id"]),
-        "node_labels": _node_labels(scope.graph),
+        "node_labels": node_labels,
+        "node_types": {
+            node["id"]: node["type"]
+            for node in (scope.graph or {}).get("nodes") or []
+            if isinstance(node, dict) and isinstance(node.get("id"), str) and isinstance(node.get("type"), str)
+        },
+        "memories": await list_saved_memory(db, run_id, node_labels, graph=scope.graph or {}),
         "usage": run["usage_summary"],
         "protocol_revision_id": str(run["protocol_revision_id"]) if run["protocol_revision_id"] else None,
     }

@@ -5,6 +5,7 @@ import { nodeRunBadge } from '@/lib/protocolRun'
 import type { ResultNodeRun } from '@/types/experiments'
 import { ReceivedPromptPanel, RunStepTrace, UnresolvedReferencesNote } from './NodeRunOutputPanel'
 import { ExecutionNodeText, ExecutionNodeTrace, type ExecutionContext } from './ExecutionNodeEvidence'
+import { RunNodeIcon } from './RunNodeIcon'
 
 function formatCurrency(value: number | null): string {
   return value === null || !Number.isFinite(value) ? 'Not reported' : new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(value)
@@ -38,6 +39,7 @@ export function ResultTimelineNode({ node, defaultOpen = false, context }: { nod
         {hasDetails ? (
           open ? <ChevronDown className="size-4 shrink-0 text-muted-foreground" /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
         ) : <span className="size-4 shrink-0" />}
+        {node.node_type && <RunNodeIcon type={node.node_type} />}
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium" title={node.node_id}>{node.node_label}</span>
           <span className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">

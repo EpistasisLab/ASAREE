@@ -207,6 +207,18 @@ export interface TestRunResourceUsage {
   cost_usd: number | null
 }
 
+export interface SavedMemory {
+  node_id: string
+  node_label: string
+  connected_agent_labels?: string[]
+  contributions: {
+    agent_run_id: string
+    agent_label: string
+    text: string
+    metadata?: { output_tokens: number | null; finish_reason: string | null }
+  }[]
+}
+
 export interface TestRun {
   dataset_row?: DatasetRowSnapshot | null
   id: string
@@ -218,6 +230,7 @@ export interface TestRun {
   updated_at: string
   observations: MetricObservation[]
   artifacts: EvaluationArtifact[]
+  memories?: SavedMemory[]
   conversation: Conversation | null
   tested_published_revision: { id: string; number: number; published_at: string } | null
   freshness: { out_of_date: boolean; reasons: Array<'canvas' | 'measurement_plan'> }
@@ -228,6 +241,7 @@ export interface TestRun {
   }
   execution_summary: {
     node_runs: Record<string, NodeRunState>
+    nodes?: { id: string; type: string | null; label: string | null }[]
     started_at: string | null
     completed_at: string | null
     cancel_requested_at: string | null
@@ -593,19 +607,15 @@ export function defaultLocalModelNodeData(label = 'Local'): ModelNodeData {
   return { label, config: { provider: 'local', model: '', temperature: null, effort: null, max_tokens: 128000 } }
 }
 
-// A "Memory" node -- visual/validation scaffolding only for now. Wiring one
-// into an Agent's Memory connector is accepted by the graph (validated the
-// same way Model/Tool connectors are) but has NO effect on execution yet --
-// porting Motoro's actual episodic-memory service (already built,
-// Postgres+pgvector-backed, just not yet invoked anywhere in ASAREE's own
-// execution path) is an explicit, deliberate follow-up, not this phase.
+export type MemoryPreset = 'short_summary' | 'summary'
+export type MemoryBehavior = 'scratchpad_only' | 'rolling_summary' | 'rolling_summary_and_sharing'
+
 export interface MemoryNodeConfig {
-  name: string
-  // Absent means enabled, matching `active`'s own convention (AgentNodeData)
-  // -- lets Memory be bound as a plain boolean factor. No runtime effect yet
-  // (Memory execution isn't implemented at all), same "framework now,
-  // backing later" status as the rest of this node type.
+  name?: string
   enabled?: boolean
+  // Legacy placeholder nodes have no preset until explicitly configured.
+  preset?: MemoryPreset
+  behavior?: MemoryBehavior
 }
 
 export interface MemoryNodeData {
@@ -619,7 +629,7 @@ export function defaultMemoryNodeData(label = 'Memory'): MemoryNodeData {
   return {
     label,
     config: {
-      name: label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'memory',
+      preset: 'short_summary',
       enabled: true,
     },
   }
@@ -899,6 +909,8 @@ export interface ReasonActPatternNodeData {
   [key: string]: unknown
 }
 
+export const DEFAULT_REASON_ACT_RECENT_TURNS = 10
+
 // `max_iterations: 30` departs from the catalog schema's own default of 15 on
 // purpose. The cap is a safety stop, not a budget -- the loop exits as soon as
 // the agent answers, so a generous cap costs a simple agent nothing, while a
@@ -911,7 +923,7 @@ export interface ReasonActPatternNodeData {
 export function defaultReasonActPatternNodeData(label = 'Reason + Act'): ReasonActPatternNodeData {
   return {
     label,
-    config: { max_iterations: 30, include_scratchpad: true, scratchpad_window: 10, observation_format: 'raw' },
+    config: { max_iterations: 30, include_scratchpad: true, scratchpad_window: DEFAULT_REASON_ACT_RECENT_TURNS, observation_format: 'raw' },
   }
 }
 
@@ -936,8 +948,6 @@ export function defaultSingleAgentBaselinePatternNodeData(label = 'Single-Agent 
 }
 
 // Persona nodes configure agent personality traits via OCEAN framework.
-// Unlike Memory (which is dashed/no runtime effect), Persona has real runtime
-// effect via _resolve_persona_config in protocol_execution.py.
 export interface PersonaNodeConfig {
   // Which mode: library selection, direct text, or file upload
   mode: 'library' | 'text' | 'file'

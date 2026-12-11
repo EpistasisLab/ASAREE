@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError, experimentsApi } from '@/api/client'
@@ -86,6 +86,38 @@ describe('DesignTab design generation', () => {
     await user.click(screen.getByRole('button', { name: new RegExp(label) }))
     expect(openConnectorFactor).toHaveBeenCalledWith(expect.objectContaining({ connectorFactor: expect.objectContaining({ kind, nodeId: kind, mode }) }))
     expect(screen.queryByPlaceholderText('Search fields…')).not.toBeInTheDocument()
+    client.clear()
+  })
+
+  it.each([
+    ['Memory on/off', 'config.enabled'],
+    ['Memory levels', 'config.preset'],
+  ])('lists shared %s in New factor and opens the matching Memory mode', async (label, path) => {
+    const user = userEvent.setup()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(protocolGraphQueryKey('protocol-1'), {
+      nodes: [
+        { id: 'writer', type: 'agent', position: { x: 0, y: 0 }, data: { label: 'Writer' } },
+        { id: 'reviewer', type: 'sub_agent', position: { x: 0, y: 0 }, data: { label: 'Reviewer' } },
+        { id: 'memory', type: 'memory', position: { x: 0, y: 0 }, data: { label: 'Findings', config: { preset: 'summary' } } },
+      ],
+      edges: ['writer', 'reviewer'].map((target) => ({ id: target, source: 'memory', target, targetHandle: 'memory' })),
+    })
+    vi.spyOn(experimentsApi, 'getMeasurementCapabilities').mockResolvedValue({ outputs: {} })
+    vi.spyOn(experimentsApi, 'validateMeasurementPlan').mockResolvedValue({ valid: true, issues: [] })
+    const handle: ProtocolCanvasHandle = {
+      openConnectorFactor: vi.fn(), bindFactor: vi.fn(), removeFactorBindings: vi.fn(),
+      renameFactorBindings: vi.fn(), setFactorBaseline: vi.fn(), editFactor: vi.fn(),
+    }
+    render(<QueryClientProvider client={client}><DesignTab experiment={experiment} protocolId="protocol-1" canvasRef={{ current: handle }} onDesignUpdatePendingChange={vi.fn()} /></QueryClientProvider>)
+    await user.click(screen.getByRole('button', { name: 'Add factor' }))
+    const memory = screen.getByRole('region', { name: 'Reviewer, Writer › Memory › Findings' })
+    expect(memory.closest('details')).toHaveAttribute('open')
+    expect(within(memory).getAllByRole('button')).toHaveLength(2)
+    await user.click(within(memory).getByRole('button', { name: new RegExp(label) }))
+    expect(handle.openConnectorFactor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      connectorFactor: expect.objectContaining({ kind: 'memory', nodeId: 'memory', memoryPath: path }),
+    }))
     client.clear()
   })
 

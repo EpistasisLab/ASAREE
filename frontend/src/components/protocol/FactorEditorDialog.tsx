@@ -3,7 +3,7 @@ import { PersonaFactorEditor } from './PersonaFactorEditor'
 import type { ModelCapabilities } from '@/types/llmSettings'
 import { SamplingControls } from './SamplingControls'
 import { SubAgentFactorEditor } from './SubAgentFactorEditor'
-import type { ProtocolGraph } from '@/types/protocols'
+import { defaultReasonActPatternNodeData, defaultSingleAgentBaselinePatternNodeData, type ProtocolGraph } from '@/types/protocols'
 import { useEffect, useId, useMemo, useState, type SetStateAction } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Split, X } from 'lucide-react'
@@ -17,7 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { datasetsApi, mcpServersApi } from '@/api/client'
 import { isPromptReferenceField, type PromptReferenceScope } from '@/lib/promptReferences'
-import { withFullToolResults } from '@/lib/reasonActSettings'
+import { normalizeReasonActLevel } from '@/lib/reasonActSettings'
 import { cardAccent, cn, hashToChartHue, HUD_ACCENT_RING_CLASSNAME, PICKER_GROUP_CLASSNAME } from '@/lib/utils'
 import { groupFactorCreationFields, pickToolNamesForServer, selectableMcpServers, type UnboundField } from './bindableFields'
 import { useProviderModels } from './useProviderModels'
@@ -222,7 +222,8 @@ export function PatternLevelRow({ value, onChange }: { value: StructuredLevel; o
   }
 
   function changeSlug(nextSlug: string) {
-    onChange({ execution_pattern: nextSlug, pattern_params: { [nextSlug]: allParams[nextSlug] ?? (nextSlug === 'reason_act' ? { max_iterations: 30, include_scratchpad: true, scratchpad_window: 10, observation_format: 'raw' } : { max_iterations: 10, stop_on_first_success: true }) } })
+    const defaults = nextSlug === 'reason_act' ? defaultReasonActPatternNodeData().config : defaultSingleAgentBaselinePatternNodeData().config
+    onChange({ execution_pattern: nextSlug, pattern_params: { [nextSlug]: allParams[nextSlug] ?? defaults } })
   }
 
   return (
@@ -252,12 +253,6 @@ export function PatternLevelRow({ value, onChange }: { value: StructuredLevel; o
           onChange={(e) => patchParams({ max_iterations: e.target.value === '' ? null : Number(e.target.value) })}
         />
       </div>
-      {slug === 'reason_act' && (
-        <div className="flex items-center justify-between rounded-md border px-2 py-1.5">
-          <Label className="text-xs">Keep recent turns</Label>
-          <Switch size="sm" checked={(params.include_scratchpad as boolean | undefined) ?? true} onCheckedChange={(checked) => patchParams({ include_scratchpad: checked })} />
-        </div>
-      )}
       {slug === 'single_agent_baseline' && (
         <div className="flex items-center justify-between rounded-md border px-2 py-1.5">
           <Label className="text-xs">Stop on first success</Label>
@@ -268,9 +263,6 @@ export function PatternLevelRow({ value, onChange }: { value: StructuredLevel; o
           />
         </div>
       )}
-      {slug === 'reason_act' && <>
-        {(params.include_scratchpad ?? true) && <div className="space-y-1"><Label className="text-xs">Recent turns</Label><Input aria-label="Recent turns" type="number" min="1" value={(params.scratchpad_window as number | undefined) ?? ''} onChange={(event) => patchParams({ scratchpad_window: event.target.value === '' ? null : Number(event.target.value) })} /></div>}
-      </>}
     </div>
   )
 }
@@ -680,7 +672,7 @@ function StandardFactorEditorDialog({
         : (draftLevels as string[]).flatMap((level, index) => (index === 0 && hasCanvasBaseline) || level.trim() ? [index] : [])
     const parsedLevels =
       isStructuredLevelType(draftLevelType)
-        ? draftLevelType === 'pattern' ? draftLevels.map(withFullToolResults) : draftLevels
+        ? draftLevelType === 'pattern' ? draftLevels.map(normalizeReasonActLevel) : draftLevels
         : draftLevelType === 'boolean'
           ? [false, true]
           : selectedIndexes.map((index) => parseLevelValue((draftLevels as string[])[index], draftLevelType))

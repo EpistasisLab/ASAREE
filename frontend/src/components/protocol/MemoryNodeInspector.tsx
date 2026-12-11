@@ -15,7 +15,7 @@ const SUMMARY_DESCRIPTIONS = {
 
 export function MemoryNodeInspector({ node, recipients, onChange, onDelete, onClose }: {
   node: ProtocolNode & { data: MemoryNodeData }
-  recipients: { id: string; label: string; recentTurns: string; openSettings?: () => void; settingsLabel?: string }[]
+  recipients: string[]
   onChange: (nodeId: string, data: MemoryNodeData) => void
   onDelete: (nodeId: string) => void
   onClose: () => void
@@ -40,13 +40,9 @@ export function MemoryNodeInspector({ node, recipients, onChange, onDelete, onCl
       onDelete={() => onDelete(node.id)}
       onClose={onClose}
     >
-      <p className="text-xs text-muted-foreground">{scope}</p>
-      {recipients.length > 0 && <ul aria-label="Recent turns by Agent" className="space-y-2 rounded-lg border px-3 py-2">
-        {recipients.map(({ id, label, recentTurns, openSettings, settingsLabel = 'Reason + Act settings' }) => <li key={id} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <span className="text-xs"><span className="font-medium">{label}</span> · {recentTurns}</span>
-          {openSettings && <Button variant="link" size="sm" className="h-auto p-0 text-xs" aria-label={settingsLabel + ' for ' + label} onClick={openSettings}>{settingsLabel}</Button>}
-        </li>)}
-      </ul>}
+      <p className="text-xs text-muted-foreground">
+        {scope}{recipients.length > 0 && <> · {recipients.join(', ')}</>}
+      </p>
       {behavior && <p className="text-xs text-muted-foreground">Default Test Run behavior is {memoryBehaviorLabels[behavior]}.</p>}
       <div className="space-y-2">
         <Label id="memory-summary-detail">Summary detail</Label>

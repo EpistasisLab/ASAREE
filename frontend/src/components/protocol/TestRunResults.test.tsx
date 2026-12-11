@@ -1,9 +1,12 @@
 import { useState } from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { protocolsApi } from '@/api/client'
+import { defaultAgentNodeData, defaultMemoryNodeData } from '@/types/protocols'
 import type { TestRun } from '@/types/protocols'
-import { ReopenTestRunResultsButton, TestRunResults } from './TestRunResults'
+import { ProtocolTestRunResults, ReopenTestRunResultsButton, TestRunResults } from './TestRunResults'
 
 const producer = { binding_id: 'runtime', producer_id: 'asaree.runtime', kind: 'runtime' as const, version: '1' }
 
@@ -71,7 +74,7 @@ describe('TestRunResults', () => {
         },
         started_at: null, completed_at: null, cancel_requested_at: null,
       },
-    })} onClose={vi.fn()} />)
+    })} nodeNames={new Map([['active', 'Analyst'], ['observer', 'Reviewer']])} onClose={vi.fn()} />)
 
     const progress = screen.getByRole('region', { name: 'Node progress' })
     expect(within(progress).getByText('Bypassed')).toBeInTheDocument()
@@ -133,6 +136,61 @@ describe('TestRunResults', () => {
     expect(within(progress).getAllByText(/^(Lead|Researcher)$/).map((node) => node.textContent)).toEqual(['Lead', 'Researcher'])
     expect(within(progress).queryByText('OpenAI')).not.toBeInTheDocument()
     expect(within(progress).getByText('Available')).toBeInTheDocument()
+  })
+
+  it('names and groups nodes from the tested revision after the draft changes', () => {
+    render(<TestRunResults run={testRun({
+      execution_summary: {
+        nodes: [
+          { id: 'published-parent-id', type: 'agent', label: 'Original Lead' },
+          { id: 'published-reviewer-id', type: 'sub_agent', label: 'Original Reviewer' },
+          { id: 'published-tool-id', type: 'tool_step', label: 'Fetch report' },
+          { id: 'published-model-id', type: 'model_openai', label: 'Published model' },
+        ],
+        node_runs: {
+          'published-parent-id': { status: 'completed', output_text: null },
+          'published-reviewer-id': { status: 'skipped', output_text: null },
+          'published-tool-id': { status: 'completed', output_text: null },
+          'published-model-id': { status: 'completed', output_text: null },
+          'unknown-node-id': { status: 'completed', output_text: null },
+        },
+        started_at: null, completed_at: null, cancel_requested_at: null,
+      },
+    })} nodeNames={new Map([['published-parent-id', 'Renamed Lead']])} onClose={vi.fn()} />)
+
+    const progress = within(screen.getByRole('region', { name: 'Node progress' }))
+    expect(progress.getByText('Original Lead')).toBeInTheDocument()
+    expect(progress.getByText('Original Reviewer')).toBeInTheDocument()
+    expect(progress.getByText('Tool steps')).toBeInTheDocument()
+    expect(progress.getByText('Fetch report')).toBeInTheDocument()
+    expect(progress.queryByText('Other nodes')).not.toBeInTheDocument()
+    expect(progress.queryByText(/Renamed Lead|Published model|published-.*-id|unknown-node-id/)).not.toBeInTheDocument()
+  })
+
+  it('loads the tested revision when the run response has no node metadata', async () => {
+    const getRevision = vi.spyOn(protocolsApi, 'getRevision').mockResolvedValue({
+      id: 'revision-1', protocol_id: 'protocol-1', revision: 1, published_at: '2026-09-16T12:00:00Z',
+      graph: {
+        nodes: [
+          { id: 'agent-1', type: 'agent', position: { x: 0, y: 0 }, data: defaultAgentNodeData('Published agent') },
+          { id: 'memory-node-id', type: 'memory', position: { x: 0, y: 0 }, data: defaultMemoryNodeData() },
+        ],
+        edges: [],
+      },
+    })
+    try {
+      const run = testRun()
+      run.execution_summary.node_runs['memory-node-id'] = { status: 'completed', output_text: null }
+      render(<QueryClientProvider client={new QueryClient()}>
+        <ProtocolTestRunResults run={run} onClose={vi.fn()} />
+      </QueryClientProvider>)
+      const progress = within(await screen.findByRole('region', { name: 'Node progress' }))
+      expect(progress.getByText('Published agent')).toBeInTheDocument()
+      expect(progress.queryByText(/Memory|Canvas node|memory-node-id/)).not.toBeInTheDocument()
+      expect(getRevision).toHaveBeenCalledWith('protocol-1', 'revision-1')
+    } finally {
+      getRevision.mockRestore()
+    }
   })
 
   it('collapses node progress and calls an unused Sub-Agent not invoked after the run', async () => {

@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/label'
 import type { DesignFactor } from '@/types/experiments'
 import type { ProtocolGraph } from '@/types/protocols'
 import { factorValueKey } from '@/lib/experiment'
-import { withFullToolResults } from '@/lib/reasonActSettings'
+import { normalizeReasonActLevel } from '@/lib/reasonActSettings'
 import { PatternLevelRow } from './FactorEditorDialog'
 import { computeFactorName, defaultFactorLevelLabels, seedLevels } from './factorLevels'
 import { PATTERN_FACTOR_PATH, patternFactorFields, patternFactorConflict } from './patternFactors'
@@ -37,10 +37,10 @@ export function PatternFactorDialog({ patternNodeId, graph, nodeLabel, factors, 
     const existing = factors.find((factor) => factor.name === graph.nodes.find((node) => node.id === field.nodeId)?.data.factor_bindings?.[path])
     if (existing) return {
       ...existing,
-      levels: existing.level_type === 'pattern' ? existing.levels.map(withFullToolResults) : existing.levels,
+      levels: existing.level_type === 'pattern' ? existing.levels.map(normalizeReasonActLevel) : existing.levels,
       level_labels: existing.level_labels ?? defaultFactorLevelLabels(existing.name, existing.levels.length, existing.level_type),
     }
-    const levels = field.levelType === 'pattern' ? [field.currentValue, field.alternateValue].map(withFullToolResults) : field.levelType === 'boolean' ? [false, true] : seedLevels(field.currentValue)
+    const levels = field.levelType === 'pattern' ? [field.currentValue, field.alternateValue].map(normalizeReasonActLevel) : field.levelType === 'boolean' ? [false, true] : seedLevels(field.currentValue)
     const name = computeFactorName(nodeLabel, field.label, factors.map((factor) => factor.name))
     return { name, level_type: field.levelType, levels, level_labels: defaultFactorLevelLabels(name, levels.length, field.levelType) }
   }
@@ -61,7 +61,7 @@ export function PatternFactorDialog({ patternNodeId, graph, nodeLabel, factors, 
     const value = level as Record<string, unknown>
     const slug = String(value.execution_pattern)
     const params = (value.pattern_params as Record<string, Record<string, unknown>>)?.[slug]
-    return ['reason_act', 'single_agent_baseline'].includes(slug) && params && Number.isInteger(params.max_iterations) && Number(params.max_iterations) >= 1 && (slug !== 'reason_act' || !params.include_scratchpad || Number.isInteger(params.scratchpad_window) && Number(params.scratchpad_window) >= 1)
+    return ['reason_act', 'single_agent_baseline'].includes(slug) && params && Number.isInteger(params.max_iterations) && Number(params.max_iterations) >= 1
   }
   const valid = draft.name.trim() && draft.levels.length >= 2 && labels.length === draft.levels.length && labels.every((label) => label.trim()) && new Set(labels.map((label) => label.trim())).size === labels.length && draft.levels.every(validLevel) && !duplicates.length
   function move(index: number, offset: number) {

@@ -239,6 +239,7 @@ _NODE_TYPE_FALLBACK_LABELS = {
     "agent": "Agent",
     "sub_agent": "Sub-Agent",
     "critic_gate": "Critic Gate",
+    "tool_step": "Tool Step",
     "llm": "Model",
     "mcp_tool": "MCP Tool",
     "mcp_client_tool": "MCP Client Tool",

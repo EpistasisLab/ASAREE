@@ -36,6 +36,7 @@ from asaree_workspace_core import (
     dataset_slot,
     resolve_stage_plan,
 )
+from motoro import runner as motoro_runner
 from motoro.engine.runtime import AgentRunResult
 from motoro.mcp.registry import get_registry
 from motoro.models.run import RunStatus
@@ -54,6 +55,7 @@ from motoro.security.prompt_injection import (
     fence_upstream,
     neutralize_delimiters,
 )
+from motoro.services.llm_service import model_supports_tool_calling
 from motoro.services.mcp_service import hydrate_registry
 from motoro.services.skill_service import resolve_skills
 from sqlalchemy import select
@@ -1245,18 +1247,28 @@ def topological_order(
                     raise ProtocolValidationError(f"Node {name!r}'s Memory connection must come from a Memory node.")
                 bindings = (memory_source.get("data") or {}).get("factor_bindings") or {}
                 try:
-                    uses_memory = resolve_memory(graph, nid) is not None or MEMORY_BEHAVIOR_PATH in bindings
+                    memory = resolve_memory(graph, nid)
+                    uses_memory = memory is not None or MEMORY_BEHAVIOR_PATH in bindings
                 except ValueError as exc:
                     raise ProtocolValidationError(f"Agent {name!r} has an invalid Memory behavior level.") from exc
-                if uses_memory:
+                requires_react = not hasattr(motoro_runner, "RunMemoryConfig") or (
+                    memory is not None and not memory.share_contributions
+                )
+                if uses_memory and requires_react:
                     pattern = _resolve_pattern_config(graph, nid)
-                    params = (pattern.get("pattern_params") or {}).get("reason_act") or {}
-                    if (
-                        pattern.get("execution_pattern") not in (None, "reason_act")
-                        or params.get("include_scratchpad") is False
-                    ):
+                    slug = pattern.get("execution_pattern")
+                    if slug not in (None, "reason_act"):
+                        pattern_name = "Single-Agent Baseline" if slug == "single_agent_baseline" else slug
                         raise ProtocolValidationError(
-                            f"Agent {name!r} requires Reason + Act with the scratchpad enabled to use Memory."
+                            f"Agent {name!r} uses {pattern_name}, which does not support Memory. "
+                            "Switch to Reason + Act or disconnect Memory."
+                        )
+                    params = (pattern.get("pattern_params") or {}).get("reason_act") or {}
+                    if params.get("include_scratchpad") is False:
+                        raise ProtocolValidationError(
+                            f"Agent {name!r} needs the scratchpad enabled to use Memory. "
+                            "Reload the canvas to restore the defaults. If a factor disables recent turns, "
+                            "remove that factor or disconnect Memory."
                         )
             # Uncapped, like Skill and Knowledge above. It used to be capped
             # at one, on the assumption that an agent operates on "the"
@@ -4152,6 +4164,7 @@ async def _execute_run_cancellable(
     available_agents: list[dict[str, Any]] | None = None,
     agent_messenger: Any = None,
     reason_act_memory: ReasonActMemoryConfig | None = None,
+    run_memory: Any = None,
 ) -> AgentRunResult:
     """Wraps Motoro's execute_run with the poller above, scoped to
     exactly this one run's lifetime -- shared by _run_agent_node and
@@ -4188,6 +4201,7 @@ async def _execute_run_cancellable(
                     available_agents=available_agents or [],
                     agent_messenger=agent_messenger,
                     reason_act_memory=reason_act_memory,
+                    **({"run_memory": run_memory} if run_memory is not None else {}),
                 )
             )
             try:
@@ -4514,17 +4528,35 @@ async def _run_agent_node(
     try:
         memory = resolve_memory(graph, node["id"])
         memory_config = None
+        run_memory = None
         if memory is not None:
             async def shared_context() -> str | None:
                 return await read_memory(protocol_run_id, memory)
 
             if memory.share_contributions:
                 await initialize_memory(protocol_run_id, memory)
-            memory_config = ReasonActMemoryConfig(
-                preset=memory.preset,
-                shared_context=shared_context if memory.share_contributions else None,
-                generate_contribution=memory.share_contributions,
-            )
+            # The release pin still uses the ReAct-only interface. The local
+            # Motoro source override can supply the general runtime option.
+            runtime_config = getattr(motoro_runner, "RunMemoryConfig", None)
+            if runtime_config is None:
+                memory_config = ReasonActMemoryConfig(
+                    preset=memory.preset,
+                    shared_context=shared_context if memory.share_contributions else None,
+                    generate_contribution=memory.share_contributions,
+                )
+            else:
+                if memory.share_contributions:
+                    run_memory = runtime_config(
+                        preset=memory.preset, shared_context=shared_context, generate_contribution=True,
+                    )
+                pattern = fields.get("pattern_config") or {}
+                slug = pattern.get("execution_pattern")
+                params = (pattern.get("pattern_params") or {}).get("reason_act") or {}
+                if (
+                    (slug == "reason_act" or (slug is None and model_supports_tool_calling(fields["model_config"])))
+                    and params.get("include_scratchpad") is not False
+                ):
+                    memory_config = ReasonActMemoryConfig(preset=memory.preset)
         result = await _execute_run_cancellable(
             run_id=run.id,
             protocol_run_id=protocol_run_id,
@@ -4533,6 +4565,7 @@ async def _run_agent_node(
             available_agents=available_agents,
             agent_messenger=agent_messenger,
             reason_act_memory=memory_config,
+            run_memory=run_memory,
         )
         if (
             memory is not None and memory.share_contributions and result.status == RunStatus.COMPLETED

@@ -1,9 +1,13 @@
 import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, ChevronDown, ChevronRight, ChevronUp, CircleDollarSign, Clock3, X } from 'lucide-react'
+import { protocolsApi } from '@/api/client'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { OBSERVATION_LABELS } from '@/lib/measurementPlan'
+import { nodeDisplayNames, type NamedNode } from '@/lib/nodeNames'
+import { protocolRevisionQueryKey } from '@/lib/protocolGraph'
 import { TERMINAL_RUN_STATUSES, nodeRunBadge } from '@/lib/protocolRun'
 import type { EvaluationArtifact, MetricObservation } from '@/types/experiments'
 import type { TestRun, TestRunResourceUsage } from '@/types/protocols'
@@ -76,50 +80,71 @@ function ObservationCard({ observation, artifacts }: { observation: MetricObserv
   )
 }
 
-// `nodeNames` is every canvas node's friendly name by id (lib/nodeNames.ts),
-// not just the agents': Node progress lists a row per node in the graph, and a
-// bare uuid there matches nothing the user can point at on the canvas.
 const EXECUTABLE_NODE_TYPES = new Set(['agent', 'sub_agent', 'critic_gate', 'tool_step'])
+
+interface TestRunResultsProps {
+  run: TestRun
+  onClose: () => void
+  nodeNames?: Map<string, string>
+  nodeTypes?: Map<string, string>
+  revisionNodes?: readonly NamedNode[]
+  title?: string
+  // What kind of run this is (Test Run, node Play, cell run...), shown in the
+  // header so two open panels can't be mistaken for the same run.
+  kind?: string
+}
+
+export function ProtocolTestRunResults(props: Omit<TestRunResultsProps, 'revisionNodes'>) {
+  const { run } = props
+  const revisionId = run.protocol_revision_id
+  const revision = useQuery({
+    queryKey: protocolRevisionQueryKey(run.protocol_id, revisionId),
+    queryFn: () => protocolsApi.getRevision(run.protocol_id, revisionId!),
+    enabled: !!revisionId && !run.execution_summary.nodes?.length,
+  })
+  return <TestRunResults {...props} revisionNodes={revision.data?.graph.nodes} />
+}
 
 export function TestRunResults({
   run,
   onClose,
   nodeNames = new Map(),
   nodeTypes = new Map(),
+  revisionNodes,
   title = 'Test Run Results',
   kind = 'Test Run',
-}: {
-  run: TestRun
-  onClose: () => void
-  nodeNames?: Map<string, string>
-  nodeTypes?: Map<string, string>
-  title?: string
-  // What kind of run this is (Test Run, node Play, cell run...), shown in the
-  // header so two open panels can't be mistaken for the same run.
-  kind?: string
-}) {
+}: TestRunResultsProps) {
   const [nodeProgressCollapsed, setNodeProgressCollapsed] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const drag = useDraggableOverlay<HTMLDivElement>({ recomputeKey: collapsed })
   const running = !TERMINAL_RUN_STATUSES.has(run.status)
-  const canvasOrder = new Map(Array.from(nodeTypes.keys(), (nodeId, index) => [nodeId, index]))
+  const reportedNodes = run.execution_summary.nodes ?? []
+  const testedNodes = reportedNodes.length > 0 ? reportedNodes.map(({ id, type, label }) => ({
+    id, type: type ?? undefined, data: label ? { label } : undefined,
+  })) : revisionNodes
+  const names = testedNodes ? nodeDisplayNames(testedNodes) : nodeNames
+  const types = testedNodes ? new Map(testedNodes.map((node) => [node.id, node.type])) : nodeTypes
+  const orderedIds = [...types.keys()]
+  const canvasOrder = new Map(orderedIds.map((id, index) => [id, index]))
   const nodeRuns = Object.entries(run.execution_summary.node_runs)
-    .filter(([nodeId]) => {
-      const nodeType = nodeTypes.get(nodeId)
-      return nodeType === undefined || EXECUTABLE_NODE_TYPES.has(nodeType)
+    .flatMap(([id, state]) => {
+      const name = names.get(id)
+      const type = types.get(id)
+      if (!name || name === id || (type ? !EXECUTABLE_NODE_TYPES.has(type) : testedNodes)) return []
+      return [{ id, state, type, name }]
     })
-    .sort(([leftId], [rightId]) => {
-      const leftOrder = canvasOrder.get(leftId) ?? Number.MAX_SAFE_INTEGER
-      const rightOrder = canvasOrder.get(rightId) ?? Number.MAX_SAFE_INTEGER
-      return leftOrder - rightOrder || (nodeNames.get(leftId) ?? leftId).localeCompare(nodeNames.get(rightId) ?? rightId)
+    .sort((left, right) => {
+      const leftOrder = canvasOrder.get(left.id) ?? Number.MAX_SAFE_INTEGER
+      const rightOrder = canvasOrder.get(right.id) ?? Number.MAX_SAFE_INTEGER
+      return leftOrder - rightOrder || left.name.localeCompare(right.name)
     })
   const nodeRunGroups = [
     {
       label: 'Agents',
-      entries: nodeRuns.filter(([nodeId]) => !['critic_gate', 'tool_step'].includes(nodeTypes.get(nodeId) ?? '')),
+      entries: nodeRuns.filter(({ type }) => !type || type === 'agent' || type === 'sub_agent'),
     },
-    { label: 'Tool steps', entries: nodeRuns.filter(([nodeId]) => nodeTypes.get(nodeId) === 'tool_step') },
-    { label: 'Critic gates', entries: nodeRuns.filter(([nodeId]) => nodeTypes.get(nodeId) === 'critic_gate') },
+    { label: 'Tool steps', entries: nodeRuns.filter(({ type }) => type === 'tool_step') },
+    { label: 'Critic gates', entries: nodeRuns.filter(({ type }) => type === 'critic_gate') },
   ].filter((group) => group.entries.length > 0)
 
   return (
@@ -188,13 +213,13 @@ export function TestRunResults({
               {nodeRunGroups.map((group) => (
                 <div key={group.label} className="space-y-1.5">
                   <h4 className="font-mono text-[10px] font-medium tracking-[0.14em] text-muted-foreground uppercase">{group.label}</h4>
-                  {group.entries.map(([nodeId, nodeRun]) => {
+                  {group.entries.map(({ id: nodeId, state: nodeRun, name, type }) => {
                     const badge = nodeRunBadge(nodeRun.status, Boolean(nodeRun.truncation), nodeRun.bypassed)
-                    const label = nodeTypes.get(nodeId) === 'sub_agent' && nodeRun.status === 'skipped'
+                    const label = type === 'sub_agent' && nodeRun.status === 'skipped'
                       ? (running ? 'Available' : 'Not invoked')
                       : badge?.label
                     return <details key={nodeId} className="rounded-lg border bg-background/45">
-                      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2"><ChevronRight className="size-3.5 text-muted-foreground [[open]>&]:rotate-90" /><span className="font-medium">{nodeNames.get(nodeId) ?? nodeId}</span>{badge && <Badge className={`ml-auto ${badge.className}`}>{label}</Badge>}</summary>
+                      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2"><ChevronRight className="size-3.5 text-muted-foreground [[open]>&]:rotate-90" /><span className="font-medium">{name}</span>{badge && <Badge className={`ml-auto ${badge.className}`}>{label}</Badge>}</summary>
                       <div className="border-t px-3 py-2 text-xs">{nodeRun.output_text ? <pre className="font-mono whitespace-pre-wrap">{nodeRun.output_text}</pre> : <p className="text-muted-foreground">No output recorded yet.</p>}{nodeRun.error && <p className="mt-2 text-destructive">{nodeRun.error}</p>}</div>
                     </details>
                   })}
@@ -205,7 +230,7 @@ export function TestRunResults({
         )}
 
         <SavedMemoryPanel key={run.id} memories={run.memories} />
-        {run.conversation && <ConversationTranscript conversation={run.conversation} agentNames={nodeNames} />}
+        {run.conversation && <ConversationTranscript conversation={run.conversation} agentNames={names} />}
         {run.observations.length > 0 ? (
           <section className="space-y-2"><h3 className="text-sm font-medium">Metric observations</h3><div className="grid gap-2 sm:grid-cols-2">{run.observations.map((item) => <ObservationCard key={item.metric_id} observation={item} artifacts={run.artifacts} />)}</div></section>
         ) : TERMINAL_RUN_STATUSES.has(run.status) ? <p className="text-sm text-muted-foreground">No runtime metrics were declared.</p> : null}

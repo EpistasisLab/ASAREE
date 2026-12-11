@@ -103,7 +103,7 @@ export function MemoryFactorDialog({ data, agentLabels, factors, initialPath, on
           {blocked ? <p role="status" className="text-sm text-muted-foreground">{blocked}</p> : <>
             <p className="text-xs text-muted-foreground">
               {path === memoryBehaviorFactorPath ? 'Keep the recent-turn window and summary preset fixed. Vary whether Agents summarize older turns and share findings.'
-                : path === 'config.enabled' ? 'Memory off · recent turns still available. Memory on adds rolling summaries and shared findings.' : 'Compare both presets with Memory enabled in every cell.'}
+                : path === 'config.enabled' ? 'Memory on summarizes older turns and saves findings.' : 'Compare both presets with Memory enabled in every cell.'}
             </p>
             <div className="space-y-2">
               <Label htmlFor="memory-factor-name">Factor name</Label>

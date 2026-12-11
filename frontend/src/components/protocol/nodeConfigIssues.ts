@@ -242,7 +242,6 @@ export function findNodeConfigIssues(
       case 'pattern_reason_act': {
         const config = (node.data as ReasonActPatternNodeData).config
         if (config.max_iterations == null) issues.push('Max iterations is required')
-        if (config.include_scratchpad && config.scratchpad_window == null) issues.push('Enter a recent-turn limit')
         // A cap below what the driven agent's wiring needs (see
         // lib/reasonActIterations.ts) IS worth interrupting a Run for, unlike
         // the no-tools case below: the run burns real tokens and still reports

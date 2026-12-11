@@ -68,6 +68,7 @@ import { NodeResourceIssuesProvider } from './NodeResourceIssues'
 import { CONNECTOR_HANDLES } from '@/lib/coordinationStrategy'
 import { graphWithFactorBaseline, reconcileFactorBaselines, type FactorBindingDiscrepancy } from '@/lib/factorBindings'
 import { displayFactorName } from '@/lib/factorLabels'
+import { restoreReasonActRecentTurns } from '@/lib/reasonActSettings'
 import { newNodeId } from '@/lib/nodeId'
 import { handoffPeers, promptReferenceScope } from '@/lib/promptReferences'
 import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, protocolGraphQueryKey, protocolRevisionQueryKey, serializeProtocolGraph, toPersistedGraph } from '@/lib/protocolGraph'
@@ -162,7 +163,7 @@ import {
 } from './ProtocolCanvasContext'
 import { ReasonActPatternNodeInspector } from './ReasonActPatternNodeInspector'
 import { RunConfirmDialog } from './RunConfirmDialog'
-import { describeRun, ReopenTestRunResultsButton, TestRunResults } from './TestRunResults'
+import { describeRun, ProtocolTestRunResults, ReopenTestRunResultsButton } from './TestRunResults'
 import type { RunScope } from './runSummary'
 import { ScriptNodeInspector } from './ScriptNodeInspector'
 import { SingleAgentBaselinePatternNodeInspector } from './SingleAgentBaselinePatternNodeInspector'
@@ -351,8 +352,29 @@ const LEGACY_MODEL_NODE_TYPES: Record<string, string> = {
   llm_local: 'model_local',
 }
 
-function migrateLegacyNodes(graph: ProtocolGraph): Node[] {
+function migrateLegacyNodes(graph: ProtocolGraph, editable: boolean): Node[] {
   return (graph.nodes as Node[]).map((node) => {
+    if (editable && node.type === 'pattern_reason_act') {
+      const data = node.data as ReasonActPatternNodeData
+      if (data.config) {
+        const config = restoreReasonActRecentTurns(data.config, data.factor_bindings)
+        if (config !== data.config) return { ...node, data: { ...data, config } }
+      }
+    }
+    const override = node.data.pattern_override as {
+      execution_pattern?: string
+      pattern_params?: { reason_act?: ReasonActPatternNodeData['config'] }
+    } | undefined
+    const bindings = node.data.factor_bindings as Record<string, string> | undefined
+    const params = override?.pattern_params
+    const config = params?.reason_act
+    if (editable && config && !bindings?.[PATTERN_FACTOR_PATH] && (override?.execution_pattern ?? 'reason_act') === 'reason_act') {
+      const restored = restoreReasonActRecentTurns(config)
+      if (restored !== config) return {
+        ...node,
+        data: { ...node.data, pattern_override: { ...override, pattern_params: { ...params, reason_act: restored } } },
+      }
+    }
     const type = LEGACY_MODEL_NODE_TYPES[node.type ?? '']
     return type ? { ...node, type } : node
   })
@@ -421,7 +443,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   unboundFactors?: string[]
   bindingDiscrepancies?: FactorBindingDiscrepancy[]
 }>(function ProtocolCanvas({ protocolId, experimentId, initialGraph, hasUnpublishedChanges, publishedRevision, experimentLocked = false, protocol, regenerationRequired = false, draftBusy = false, unboundFactors = [], bindingDiscrepancies = [] }, canvasHandleRef) {
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>(migrateLegacyNodes(initialGraph))
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node>(migrateLegacyNodes(initialGraph, !experimentLocked))
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(migrateLegacyHandles(initialGraph))
   const queryClient = useQueryClient()
 
@@ -2251,34 +2273,10 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   // shows the node's own plain label, unaffected.
   const factorNodeLabel = selectedNode ? agentTracedLabel(selectedNode, edges, nodes) : ''
   const memoryFactorNode = nodes.find((node) => node.id === memoryFactorNodeId && node.type === 'memory')
-  const memoryRecipients = (memoryId: string) => {
+  const memoryRecipientLabels = (memoryId: string) => {
     const recipients = new Set(edges.filter((edge) => edge.source === memoryId && edge.targetHandle === 'memory').map((edge) => edge.target))
-    return nodes.filter((node) => recipients.has(node.id))
+    return nodes.filter((node) => recipients.has(node.id)).map((node) => String(node.data.label || node.id))
   }
-  const memoryRecipientSettings = (memoryId: string) => memoryRecipients(memoryId).map((agent) => {
-    const label = String(agent.data.label || agent.id)
-    const edge = edges.find((candidate) => candidate.target === agent.id && candidate.targetHandle === 'architectural_pattern')
-    const pattern = nodes.find((candidate) => candidate.id === edge?.source)
-    const override = agent.data.pattern_override as {
-      execution_pattern?: string
-      pattern_params?: { reason_act?: ReasonActPatternNodeData['config'] }
-    } | undefined
-    if (override?.execution_pattern === 'single_agent_baseline' || (!override && pattern?.type === 'pattern_single_agent_baseline')) {
-      return { id: agent.id, label, recentTurns: 'Uses Single-Agent Baseline' }
-    }
-    if (!pattern && !override) return { id: agent.id, label, recentTurns: 'Reason + Act defaults to 10 recent turns' }
-    const config = override ? override.pattern_params?.reason_act : (pattern?.data as ReasonActPatternNodeData | undefined)?.config
-    const count = config?.scratchpad_window === undefined ? 10 : config.scratchpad_window
-    const recentTurns = config?.include_scratchpad === false ? 'Recent turns off'
-      : count === null ? 'Recent turns need a limit' : count + (count === 1 ? ' recent turn' : ' recent turns')
-    const factor = (agent.data.factor_bindings as Record<string, string> | undefined)?.[PATTERN_FACTOR_PATH]
-    if (override) return {
-      id: agent.id, label, recentTurns,
-      openSettings: factor && !experimentLocked ? () => requestEditFactor(factor) : undefined,
-      settingsLabel: 'Pattern factor settings',
-    }
-    return { id: agent.id, label, recentTurns, openSettings: pattern ? () => setSelectedNodeId(pattern.id) : undefined }
-  })
   function updateNodeData(
     nodeId: string,
     data:
@@ -2365,7 +2363,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   return (
     <ProtocolCanvasActionsProvider value={canvasActions}>
     <NodeResourceIssuesProvider experimentId={experimentId} protocolId={protocolId} selectedNodeId={selectedNodeId} nodes={nodes}
-      onGraphChange={graph => { setNodes(migrateLegacyNodes(graph)); setEdges(migrateLegacyHandles(graph)) }}>
+      onGraphChange={graph => { setNodes(migrateLegacyNodes(graph, !experimentLocked)); setEdges(migrateLegacyHandles(graph)) }}>
       <div className="flex h-full min-w-0 w-full">
         <div ref={paneRef} className="relative min-w-0 flex-1">
           <ReactFlow
@@ -2540,10 +2538,10 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
             />
           </div>
           {testResultsOpen && testRunQuery.data && (
-            <TestRunResults run={testRunQuery.data} nodeNames={nodeNames} nodeTypes={nodeTypes} onClose={() => setTestResultsOpen(false)} />
+            <ProtocolTestRunResults run={testRunQuery.data} nodeNames={nodeNames} nodeTypes={nodeTypes} onClose={() => setTestResultsOpen(false)} />
           )}
           {runResultsOpen && runResult && (
-            <TestRunResults title={runResultTitle} kind={runResultKind} run={runResult} nodeNames={nodeNames} nodeTypes={nodeTypes} onClose={() => setRunResultsOpen(false)} />
+            <ProtocolTestRunResults title={runResultTitle} kind={runResultKind} run={runResult} nodeNames={nodeNames} nodeTypes={nodeTypes} onClose={() => setRunResultsOpen(false)} />
           )}
           {experimentLocked && (
             <div className="pointer-events-auto absolute top-3 left-3 z-10 inline-flex items-center gap-1.5 rounded-md border border-primary/30 bg-background/95 px-2.5 py-1.5 text-xs font-medium shadow-sm">
@@ -2645,7 +2643,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         ) : selectedNode?.type === 'memory' ? (
           <MemoryNodeInspector
             node={{ id: selectedNode.id, type: 'memory', position: selectedNode.position, data: selectedNode.data as MemoryNodeData }}
-            recipients={memoryRecipientSettings(selectedNode.id)}
+            recipients={memoryRecipientLabels(selectedNode.id)}
             onChange={updateNodeData}
             onDelete={requestDeleteNode}
             onClose={() => setSelectedNodeId(null)}
@@ -2990,7 +2988,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       {memoryFactorNode && <MemoryFactorDialog
         key={memoryFactorNode.id}
         data={memoryFactorNode.data as MemoryNodeData}
-        agentLabels={memoryRecipients(memoryFactorNode.id).map((agent) => String(agent.data.label || agent.id))}
+        agentLabels={memoryRecipientLabels(memoryFactorNode.id)}
         factors={factors}
         initialPath={connectorFactorChoice?.memoryPath}
         onClose={() => setMemoryFactorNodeId(null)}

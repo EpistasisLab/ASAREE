@@ -6,20 +6,12 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
 import { NodeInspectorDialog } from './NodeInspectorDialog'
 import type { ReasonActPatternConfig, ReasonActPatternNodeData, ProtocolNode } from '@/types/protocols'
 
 const ACCENT = nodeAccent('pattern_reason_act')
 
-// Fields mirror Motoro's own ReasonActPattern.configuration_schema
-// (engine/patterns/builtin/reason_act.py) exactly, and ARE wired to a real
-// run: protocol_execution.py's _resolve_pattern_config reads this wired
-// pattern node's own (already factor-patched) data.config into a real
-// Motoro PatternConfig, passed straight into create_agent/update_agent
-// -- editing max_iterations or the recent-turn settings changes execution.
-// Each field is also factor-bindable, so varying e.g. max_iterations across
-// cells works the same way any other field-level binding does.
+// The max-iterations setting is passed to Motoro and can vary across cells.
 // No Delete button in the header -- an agent's execution pattern must
 // never go to zero (see ProtocolCanvas.tsx's nonDeletablePatternNodeIds),
 // so this node is only ever removed by swapping it for a different one
@@ -59,8 +51,6 @@ export function ReasonActPatternNodeInspector({
 
   const missingFields: string[] = []
   if (config.max_iterations == null) missingFields.push('Max iterations')
-  const recentTurnsEnabled = config.include_scratchpad ?? true
-  if (recentTurnsEnabled && config.scratchpad_window == null) missingFields.push('Recent turns')
 
   function requestClose() {
     if (missingFields.length > 0) {
@@ -119,40 +109,6 @@ export function ReasonActPatternNodeInspector({
           )}
         </div>
       </div>
-
-      <details className="rounded-lg border px-3 py-3">
-        <summary className="cursor-pointer text-sm font-medium">Advanced</summary>
-        <div className="mt-3 flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <Label htmlFor="reason-act-scratchpad">Keep recent turns</Label>
-            <p id="reason-act-keep-turns-description" className="text-xs text-muted-foreground">
-              Memory requires recent turns. Turning them off removes earlier tool results from later model calls and can cause repeated calls.
-            </p>
-          </div>
-          <Switch
-            id="reason-act-scratchpad"
-            aria-describedby="reason-act-keep-turns-description"
-            checked={recentTurnsEnabled}
-            onCheckedChange={(checked) => patchConfig({ include_scratchpad: checked })}
-          />
-        </div>
-        {recentTurnsEnabled && (
-          <div className="mt-3 space-y-1.5">
-            <Label htmlFor="reason-act-scratchpad-window">Recent turns</Label>
-            <p id="reason-act-recent-turns-description" className="text-xs text-muted-foreground">
-              How many of the Agent’s latest turns and full tool results stay visible to the model.
-            </p>
-            <Input
-              id="reason-act-scratchpad-window"
-              aria-describedby="reason-act-recent-turns-description"
-              type="number"
-              min="1"
-              value={config.scratchpad_window ?? ''}
-              onChange={(e) => patchConfig({ scratchpad_window: e.target.value === '' ? null : Number(e.target.value) })}
-            />
-          </div>
-        )}
-      </details>
 
       <Dialog open={pendingCloseWarning} onOpenChange={(open) => !open && setPendingCloseWarning(false)}>
         <DialogContent showCloseButton={false} className="sm:max-w-md">

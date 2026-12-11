@@ -2572,7 +2572,8 @@ def test_multiple_memory_connections_raises() -> None:
         topological_order(graph)
 
 
-def test_memory_requires_an_explicit_legacy_preset_and_an_enabled_scratchpad() -> None:
+def test_legacy_memory_requires_an_explicit_preset_and_an_enabled_scratchpad(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(pe.motoro_runner, "RunMemoryConfig", raising=False)
     agent, model_edge = _agent_with_llm("a")
     memory, pattern = _memory_node(), _pattern_node()
     pattern["data"]["config"]["include_scratchpad"] = False
@@ -2591,6 +2592,27 @@ def test_memory_requires_an_explicit_legacy_preset_and_an_enabled_scratchpad() -
     memory["data"]["factor_bindings"] = {"config.behavior": "Behavior"}
     with pytest.raises(ProtocolValidationError, match="scratchpad enabled"):
         topological_order(graph)
+
+
+def test_baseline_memory_validation_depends_on_runtime_support(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(pe.motoro_runner, "RunMemoryConfig", raising=False)
+    agent, model_edge = _agent_with_llm("a")
+    memory, pattern = _memory_node(), _pattern_node()
+    memory["data"]["config"]["preset"] = "short_summary"
+    pattern["type"] = "pattern_single_agent_baseline"
+    graph = {
+        "nodes": [_llm_node(), agent, memory, pattern],
+        "edges": [model_edge, _memory_edge("memory", "a"), _pattern_edge("pattern", "a")],
+    }
+    with pytest.raises(
+        ProtocolValidationError, match=r"Single-Agent Baseline.*Switch to Reason \+ Act or disconnect Memory"
+    ):
+        topological_order(graph)
+    monkeypatch.setattr(pe.motoro_runner, "RunMemoryConfig", ReasonActMemoryConfig, raising=False)
+    topological_order(graph)
+    pattern["type"] = "pattern_reason_act"
+    pattern["data"]["config"]["include_scratchpad"] = False
+    topological_order(graph)
 
 
 def test_memory_behavior_factor_requires_three_levels_and_valid_preview_values() -> None:
@@ -2632,16 +2654,25 @@ def test_shared_memory_keeps_every_contribution_in_full() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_metadata", [False, True])
+@pytest.mark.parametrize("runtime_memory", [False, True])
 async def test_agent_memory_uses_the_factor_and_attempt_in_the_normal_runner(
-    monkeypatch: pytest.MonkeyPatch, with_metadata: bool,
+    monkeypatch: pytest.MonkeyPatch, with_metadata: bool, runtime_memory: bool,
 ) -> None:
+    if runtime_memory:
+        monkeypatch.setattr(pe.motoro_runner, "RunMemoryConfig", ReasonActMemoryConfig, raising=False)
+        monkeypatch.setattr(pe, "model_supports_tool_calling", lambda _: True)
+    else:
+        monkeypatch.delattr(pe.motoro_runner, "RunMemoryConfig", raising=False)
     a, b = _node("a", "agent", label="Researcher"), _node("b", "agent", label="Reviewer")
     memory = _memory_node()
     memory["data"]["config"] = {"preset": "short_summary", "enabled": True}
     memory["data"]["factor_bindings"] = {"config.enabled": "Memory"}
     graph = {"nodes": [a, b, memory], "edges": [_memory_edge("memory", "a"), _memory_edge("memory", "b")]}
+    if runtime_memory:
+        b["data"]["pattern_override"] = {"execution_pattern": "single_agent_baseline"}
     observations: list[tuple[bool, str | None] | None] = []
     notes: dict[tuple[uuid.UUID, str], list[pm.Contribution]] = {}
+    rolling_enabled: list[bool] = []
 
     async def read(attempt_id, connection):
         return pm.render_memory(notes.get((attempt_id, connection.node_id), []))
@@ -2649,24 +2680,30 @@ async def test_agent_memory_uses_the_factor_and_attempt_in_the_normal_runner(
     async def publish(attempt_id, memory_node_id, contribution):
         notes.setdefault((attempt_id, memory_node_id), []).append(contribution)
 
-    async def execute(*, reason_act_memory=None, **_kwargs):
-        if reason_act_memory is None:
+    async def execute(*, reason_act_memory=None, run_memory=None, **_kwargs):
+        rolling_enabled.append(reason_act_memory is not None)
+        config = run_memory or reason_act_memory
+        if config is None:
             observations.append(None)
         else:
-            assert isinstance(reason_act_memory, ReasonActMemoryConfig)
-            assert reason_act_memory.preset == "short_summary"
-            assert reason_act_memory.generate_contribution == (reason_act_memory.shared_context is not None)
-            shared = await reason_act_memory.shared_context() if reason_act_memory.shared_context else None
-            observations.append((reason_act_memory.generate_contribution, shared))
+            assert isinstance(config, ReasonActMemoryConfig)
+            assert config.preset == "short_summary"
+            assert config.generate_contribution == (config.shared_context is not None)
+            assert (run_memory is not None) == (runtime_memory and config.generate_contribution)
+            shared = await config.shared_context() if config.shared_context else None
+            observations.append((config.generate_contribution, shared))
         result = SimpleNamespace(status="completed", error=None, memory_contribution="The units are kilograms.")
         if with_metadata:
             result.memory_contribution_metadata = SimpleNamespace(output_tokens=384, finish_reason="length")
         return result
 
-    monkeypatch.setattr(pe, "_resolve_agent_fields", AsyncMock(return_value={
-        "tool_config": {}, "model_config": SimpleNamespace(model_dump=lambda **_: {}),
-        "max_run_duration_seconds": 10,
-    }))
+    async def agent_fields(node, graph, **_kwargs):
+        return {
+            "tool_config": {}, "model_config": SimpleNamespace(model_dump=lambda **_: {}),
+            "max_run_duration_seconds": 10, "pattern_config": pe._resolve_pattern_config(graph, node["id"]),
+        }
+
+    monkeypatch.setattr(pe, "_resolve_agent_fields", agent_fields)
     monkeypatch.setattr(pe, "_baseline_graph_for_run", AsyncMock(return_value=graph))
     monkeypatch.setattr(pe, "_sync_durable_agent", AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4())))
     monkeypatch.setattr(pe, "create_run", AsyncMock(side_effect=lambda **_: SimpleNamespace(id=uuid.uuid4())))
@@ -2700,9 +2737,11 @@ async def test_agent_memory_uses_the_factor_and_attempt_in_the_normal_runner(
     await run(b, retry_id, True)
     assert observations == [(True, None), (True, "- Researcher: The units are kilograms."), (True, None), None,
                             (True, None)]
+    assert rolling_enabled == ([True, False, True, False, False] if runtime_memory else [True, True, True, False, True])
 
     observations.clear()
     initialize.reset_mock()
+    b["data"].pop("pattern_override", None)
     memory["data"]["factor_bindings"] = {"config.behavior": "Memory"}
     memory["data"]["config"]["behavior"] = "rolling_summary_and_sharing"
     scratchpad_attempt, rolling_attempt, shared_attempt = (uuid.uuid4() for _ in range(3))

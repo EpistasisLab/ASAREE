@@ -6,6 +6,8 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -17,6 +19,7 @@ import asaree.models.experiment  # noqa: F401 -- registers research_experiments 
 from asaree.models.database import dispose_engine, get_session
 from asaree.models.protocol_run import ProtocolRunMemory
 from asaree.models.user import User
+from asaree.services import test_run_results
 from asaree.services.experiment_run_results import summarize_experiment_run_results
 from asaree.services.experiments import create_experiment, delete_experiment
 from asaree.services.factorial_cells import get_replicate, upsert_replicate
@@ -208,6 +211,42 @@ def test_test_run_response_accepts_projected_resource_usage() -> None:
     )
 
     assert response.resources.task.duration_seconds is None
+
+
+async def test_test_run_response_uses_node_names_from_the_tested_revision(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = datetime.now(UTC)
+    revision = SimpleNamespace(
+        id=uuid.uuid4(),
+        revision=1,
+        published_at=now,
+        graph={"nodes": [
+            {"id": "agent-1", "type": "agent", "data": {"label": "Published name"}},
+            {"id": "removed-tool", "type": "tool_step", "data": {}},
+        ]},
+    )
+    protocol = SimpleNamespace(
+        id=uuid.uuid4(),
+        graph={"nodes": [{"id": "agent-1", "type": "agent", "data": {"label": "Draft name"}}]},
+    )
+    run = SimpleNamespace(
+        id=uuid.uuid4(), protocol_id=protocol.id, status="completed", error=None, created_at=now, updated_at=now,
+        node_runs={}, started_at=now, completed_at=now, cancel_requested_at=None, conversation=None,
+    )
+    usage = ResourceUsage(duration_seconds=None, cost_usd=None)
+    projection = test_run_results.TestRunResultProjection(
+        dataset_row=None, protocol_revision_id=revision.id, observations=[], artifacts=[],
+        tested_published_revision=revision, freshness_reasons=("canvas",),
+        resources=test_run_results.TestRunResourceSummary(usage, usage, usage),
+    )
+    monkeypatch.setattr(protocol_api, "project_test_run_result", AsyncMock(return_value=projection))
+    monkeypatch.setattr(protocol_api, "list_saved_memory", AsyncMock(return_value=[]))
+
+    response = await protocol_api._test_run_response(None, run, protocol, None)
+
+    assert [node.model_dump() for node in response.execution_summary.nodes] == [
+        {"id": "agent-1", "type": "agent", "label": "Published name"},
+        {"id": "removed-tool", "type": "tool_step", "label": "Tool Step"},
+    ]
 
 
 async def test_test_run_replaces_only_the_experiment_current_attempt(owner_id: uuid.UUID) -> None:
@@ -451,6 +490,7 @@ async def test_test_run_public_api_exposes_live_evidence_resources_and_freshness
         assert stale.freshness.out_of_date is True
         assert stale.freshness.reasons == ["canvas", "measurement_plan"]
         assert stale.memories == latest.memories
+        assert stale.execution_summary.nodes == latest.execution_summary.nodes
 
         await delete_protocol(db, protocol.id)
         await delete_experiment(db, experiment.id)

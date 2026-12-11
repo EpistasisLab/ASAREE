@@ -306,7 +306,7 @@ describe('ProtocolCanvas connector adds', () => {
     expect(within(dialog).getByText('Applies to Researcher, Reviewer')).toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'Memory behavior' })).not.toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: label }))
-    if (path === 'config.enabled') expect(within(dialog).getByText(/Memory off · recent turns still available/)).toBeInTheDocument()
+    if (path === 'config.enabled') expect(within(dialog).getByText(/Memory on summarizes older turns and saves findings/)).toBeInTheDocument()
     const labelInputs = within(dialog).getAllByRole('textbox', { name: /level \d+ label/i })
     expect(labelInputs.map((input) => (input as HTMLInputElement).value)).toEqual(defaultLabels)
     const saveButton = within(dialog).getByRole('button', { name: 'Save factor' })
@@ -333,20 +333,21 @@ describe('ProtocolCanvas connector adds', () => {
     expect(within(reopened).getByRole('textbox', { name: 'Level 1 label' })).toHaveValue('Custom baseline')
   })
 
-  it('opens Recent turns settings from Memory and saves full tool results', async () => {
+  it('restores retired recent-turn settings and keeps the controls out of Memory and Reason + Act', async () => {
     const user = userEvent.setup()
     const roles = [
-      { id: 'writer', label: 'Writer', window: 5 },
-      { id: 'reviewer', label: 'Reviewer', window: 10 },
+      { id: 'writer', label: 'Writer', enabled: true, window: 5 },
+      { id: 'reviewer', label: 'Reviewer', enabled: true, window: null },
+      { id: 'editor', label: 'Editor', enabled: false, window: 4 },
     ]
     const graph: ProtocolGraph = {
       nodes: [
         { id: 'memory', type: 'memory', position: { x: 0, y: 0 }, data: defaultMemoryNodeData() },
-        ...roles.flatMap<ProtocolNode>(({ id, label, window }) => [
+        ...roles.flatMap<ProtocolNode>(({ id, label, enabled, window }) => [
           { id, type: 'agent', position: { x: 0, y: 0 }, data: defaultAgentNodeData(label) },
           { id: id + '-pattern', type: 'pattern_reason_act', position: { x: 0, y: 0 }, data: {
             ...defaultReasonActPatternNodeData(label + ' pattern'),
-            config: { ...defaultReasonActPatternNodeData().config, scratchpad_window: window, observation_format: 'summarized' },
+            config: { ...defaultReasonActPatternNodeData().config, include_scratchpad: enabled, scratchpad_window: window, observation_format: 'summarized' },
           } },
         ]),
       ],
@@ -362,29 +363,24 @@ describe('ProtocolCanvas connector adds', () => {
     expect(memory.getByText(/Up to one paragraph/)).toBeInTheDocument()
     await user.click(memory.getByRole('button', { name: 'Summary' }))
     expect(memory.getByText(/Up to four paragraphs/)).toBeInTheDocument()
-    expect(memory.getByRole('list', { name: 'Recent turns by Agent' })).toHaveTextContent('Writer · 5 recent turns')
-    expect(memory.getByRole('list', { name: 'Recent turns by Agent' })).toHaveTextContent('Reviewer · 10 recent turns')
-    await user.click(memory.getByRole('button', { name: 'Reason + Act settings for Writer' }))
+    expect(memory.getByText('Shared memory · Writer, Reviewer, Editor')).toBeInTheDocument()
+    expect(memory.queryByText(/recent turns|Reason \+ Act settings/i)).not.toBeInTheDocument()
+    await user.click(memory.getByRole('button', { name: 'Close' }))
 
+    fireEvent.doubleClick(screen.getByTestId('rf__node-writer-pattern'))
     const pattern = within(await screen.findByRole('dialog', { name: 'Writer pattern' }))
-    const advanced = pattern.getByText('Advanced')
-    const details = advanced.closest('details')!
-    expect(details).not.toHaveAttribute('open')
-    await user.click(advanced)
-    const settings = within(details)
-    const keepRecentTurns = settings.getByRole('switch', { name: 'Keep recent turns' })
-    expect(keepRecentTurns).toBeChecked()
-    expect(settings.getByRole('spinbutton', { name: 'Recent turns' })).toHaveValue(5)
-    expect(settings.queryByRole('combobox', { name: 'Tool result detail' })).not.toBeInTheDocument()
-    fireEvent.change(settings.getByRole('spinbutton', { name: 'Recent turns' }), { target: { value: '6' } })
-    await user.click(keepRecentTurns)
-    expect(settings.queryByRole('spinbutton', { name: 'Recent turns' })).not.toBeInTheDocument()
-    await user.click(keepRecentTurns)
-    expect(settings.getByRole('spinbutton', { name: 'Recent turns' })).toHaveValue(6)
+    expect(pattern.queryByText(/advanced|recent turns/i)).not.toBeInTheDocument()
+    fireEvent.change(pattern.getByRole('spinbutton', { name: 'Max iterations' }), { target: { value: '25' } })
     await waitFor(() => {
       const persisted = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))
       expect(persisted?.nodes.find((node) => node.id === 'writer-pattern')?.data.config).toMatchObject({
-        scratchpad_window: 6, observation_format: 'raw',
+        max_iterations: 25, include_scratchpad: true, scratchpad_window: 5, observation_format: 'raw',
+      })
+      expect(persisted?.nodes.find((node) => node.id === 'reviewer-pattern')?.data.config).toMatchObject({
+        include_scratchpad: true, scratchpad_window: 10,
+      })
+      expect(persisted?.nodes.find((node) => node.id === 'editor-pattern')?.data.config).toMatchObject({
+        include_scratchpad: true, scratchpad_window: 10,
       })
     })
   })

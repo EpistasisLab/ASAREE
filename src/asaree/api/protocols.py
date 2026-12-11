@@ -180,8 +180,15 @@ class TestRunFreshnessResponse(BaseModel):
     reasons: list[FreshnessReason]
 
 
+class TestRunNodeResponse(BaseModel):
+    id: str
+    type: str | None
+    label: str | None
+
+
 class TestRunExecutionSummaryResponse(BaseModel):
     node_runs: dict[str, Any]
+    nodes: list[TestRunNodeResponse] = Field(default_factory=list)
     started_at: datetime | None
     completed_at: datetime | None
     cancel_requested_at: datetime | None
@@ -211,6 +218,8 @@ class TestRunResponse(BaseModel):
 async def _test_run_response(db: DbSession, run: Any, protocol: Any, experiment: Any) -> TestRunResponse:
     result = await project_test_run_result(db, run=run, protocol=protocol, experiment=experiment)
     tested_revision = result.tested_published_revision
+    tested_graph = tested_revision.graph if tested_revision else {}
+    node_labels = _node_labels(tested_graph)
     return TestRunResponse(
         id=run.id,
         protocol_id=run.protocol_id,
@@ -222,7 +231,7 @@ async def _test_run_response(db: DbSession, run: Any, protocol: Any, experiment:
         updated_at=run.updated_at,
         observations=result.observations,
         artifacts=result.artifacts,
-        memories=await list_saved_memory(db, run.id, _node_labels(tested_revision.graph if tested_revision else None)),
+        memories=await list_saved_memory(db, run.id, node_labels),
         conversation=run.conversation,
         tested_published_revision=(
             {
@@ -241,6 +250,16 @@ async def _test_run_response(db: DbSession, run: Any, protocol: Any, experiment:
         },
         execution_summary={
             "node_runs": run.node_runs or {},
+            "nodes": [
+                TestRunNodeResponse(
+                    id=node["id"],
+                    type=node["type"] if isinstance(node.get("type"), str) else None,
+                    label=label if label != node["id"] else None,
+                )
+                for node in tested_graph.get("nodes") or []
+                if isinstance(node, dict) and isinstance(node.get("id"), str)
+                and (label := node_labels.get(node["id"])) is not None
+            ],
             "started_at": run.started_at,
             "completed_at": run.completed_at,
             "cancel_requested_at": run.cancel_requested_at,

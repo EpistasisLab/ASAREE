@@ -240,6 +240,7 @@ export interface TestRun {
   }
   execution_summary: {
     node_runs: Record<string, NodeRunState>
+    nodes?: { id: string; type: string | null; label: string | null }[]
     started_at: string | null
     completed_at: string | null
     cancel_requested_at: string | null
@@ -907,6 +908,8 @@ export interface ReasonActPatternNodeData {
   [key: string]: unknown
 }
 
+export const DEFAULT_REASON_ACT_RECENT_TURNS = 10
+
 // `max_iterations: 30` departs from the catalog schema's own default of 15 on
 // purpose. The cap is a safety stop, not a budget -- the loop exits as soon as
 // the agent answers, so a generous cap costs a simple agent nothing, while a
@@ -919,7 +922,7 @@ export interface ReasonActPatternNodeData {
 export function defaultReasonActPatternNodeData(label = 'Reason + Act'): ReasonActPatternNodeData {
   return {
     label,
-    config: { max_iterations: 30, include_scratchpad: true, scratchpad_window: 10, observation_format: 'raw' },
+    config: { max_iterations: 30, include_scratchpad: true, scratchpad_window: DEFAULT_REASON_ACT_RECENT_TURNS, observation_format: 'raw' },
   }
 }
 

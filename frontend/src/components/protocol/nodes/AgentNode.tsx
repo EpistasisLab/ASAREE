@@ -395,8 +395,8 @@ export function AgentNode({
         isConnectable={memoryConnections.length === 0}
         position={Position.Bottom}
         style={{ left: CONNECTOR_LEFT.memory }}
-        title="Memory (not yet functional)"
-        className="!size-2 !border-2 !border-dashed !bg-background !border-[color:var(--card-accent)]"
+        title="Memory for older turns and shared findings"
+        className="!size-2 !border-2 !bg-background !border-[color:var(--card-accent)]"
       />
       <ConnectorHandleLabel left={CONNECTOR_LEFT.memory}>Memory</ConnectorHandleLabel>
       <ConnectorAddStub nodeId={id} slot="memory" left={CONNECTOR_LEFT.memory} />

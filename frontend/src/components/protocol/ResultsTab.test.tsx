@@ -14,6 +14,7 @@ vi.mock('@/api/client', async importOriginal => {
   return { ...actual, experimentsApi: { ...actual.experimentsApi,
     getExecutionSummary: vi.fn(), listExecutionCells: vi.fn(), listExecutions: vi.fn(), getExecutionFactorOptions: vi.fn(),
     getCellMetricObservations: vi.fn(),
+    getExecutionNodeText: vi.fn(), getExecutionTrace: vi.fn(),
     listExecutionAttempts: vi.fn(), getExecutionAttempt: vi.fn(), getRunResults: vi.fn(), getExecutionCell: vi.fn(), getExecutionNeighbors: vi.fn(), getUsageDistribution: vi.fn(),
   } }
 })
@@ -56,6 +57,39 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers() })
 
 describe('bounded Results reads', () => {
+  it('shows the recorded node and trace activities in replicate details', async () => {
+    vi.mocked(experimentsApi.getExecutionAttempt).mockResolvedValue({
+      ...detail,
+      node_labels: { agent: 'Researcher', tools: 'Fetch report' },
+      node_types: { agent: 'agent', tools: 'tool_step' },
+      node_runs: {
+        agent: { status: 'completed', run_id: 'agent-run', output_text: null },
+        tools: { status: 'completed', output_text: 'Report fetched' },
+      },
+    })
+    vi.mocked(experimentsApi.getExecutionNodeText).mockResolvedValue({ text: 'Review the report', next_offset: null })
+    vi.mocked(experimentsApi.getExecutionTrace).mockResolvedValue({
+      items: [
+        { id: 'sense', sequence: 0, iteration: 0, phase: 'sense', preview: null },
+        { id: 'decide', sequence: 1, iteration: 0, phase: 'reason', preview: null, has_model_call: true },
+        { id: 'act', sequence: 2, iteration: 0, phase: 'act', preview: null, has_tool_call: true, has_error: true },
+      ],
+      next_after: null,
+    })
+    mount(<ResultsInspectorPanel experimentId="experiment" experiment={experiment}
+      selection={{ type: 'execution', slotId: 'slot-1', scope: {} }} onClose={vi.fn()} />)
+
+    expect((await screen.findByRole('button', { name: /Researcher/ })).querySelector('.lucide-bot')).not.toBeNull()
+    expect(screen.getByRole('button', { name: /Fetch report/ }).querySelector('.lucide-cog')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'View trace' }))
+    const reason = within(await screen.findByRole('button', { name: /Step 1 · reason/ }))
+    const act = within(screen.getByRole('button', { name: /Step 2 · act/ }))
+    expect(reason.getByRole('img', { name: 'Model call' })).toBeInTheDocument()
+    expect(act.getByRole('img', { name: 'Tool call' })).toBeInTheDocument()
+    expect(act.getByRole('img', { name: 'Error' })).toBeInTheDocument()
+    expect(within(screen.getByRole('button', { name: /Step 0 · sense/ })).queryByRole('img')).not.toBeInTheDocument()
+  })
+
   it('shows the failed node and underlying cause on a Runs replicate row', async () => {
     vi.mocked(experimentsApi.listExecutions).mockResolvedValue({ items: [{
       ...slot, status: 'failed', error: 'Scoring stage failed: Workspace not initialized.\nReviewer failed: Provider quota exceeded.',
@@ -101,7 +135,7 @@ describe('bounded Results reads', () => {
     fireEvent.click(bar)
     const inspector = await screen.findByRole('complementary', { name: 'Cell result details' })
     expect(bar).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.click(within(inspector).getByRole('button', { name: 'Close' }))
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Close cell' }))
     expect(screen.queryByRole('complementary', { name: 'Cell result details' })).not.toBeInTheDocument()
     expect(bar).toHaveAttribute('aria-pressed', 'false')
   })
@@ -582,7 +616,7 @@ describe('bounded Results reads', () => {
     expect(within(list).getByText('Showing 11–13 of 13 replicates')).toBeInTheDocument()
     expect(within(list).getByText('Replicate 11').closest('button')).not.toHaveAttribute('aria-current')
     expect(close).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
     expect(close).toHaveBeenCalledOnce()
   })
 
@@ -615,6 +649,39 @@ describe('bounded Results reads', () => {
     expect(experimentsApi.listExecutions).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Previous' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument()
+  })
+
+  it('shows saved Memory for the selected Attempt with readable names', async () => {
+    const current = { run_id: 'run-1', status: 'completed', created_at: '2026-01-01T00:00:00Z',
+      completed_at: null, error: null, current: true, result: {}, usage: null }
+    vi.mocked(experimentsApi.listExecutionAttempts).mockResolvedValue({
+      slot, items: [current, { ...current, run_id: 'run-0', current: false }], next_cursor: null,
+    })
+    vi.mocked(experimentsApi.getExecutionAttempt).mockImplementation(async (_experiment, runId) => ({
+      ...detail, run_id: runId, memories: [{
+        node_id: 'memory-internal-id',
+        node_label: 'Research notes',
+        contributions: [{
+          agent_run_id: 'agent-run-internal-id',
+          agent_label: 'Researcher',
+          text: runId === current.run_id ? 'Current finding' : 'Prior finding',
+        }],
+      }],
+    }))
+    mount(<ResultsInspectorPanel experimentId="experiment" experiment={experiment}
+      selection={{ type: 'execution', slotId: 'slot-1', scope: { protocol_revision_id: 'v1' } }} onClose={vi.fn()} />)
+
+    const memory = await screen.findByRole('region', { name: 'Memory' })
+    fireEvent.click(within(memory).getByText('Research notes'))
+    expect(within(memory).getByText('Researcher')).toBeVisible()
+    expect(within(memory).getByText('Current finding')).toBeVisible()
+    expect(memory).not.toHaveTextContent(/internal-id|Prior finding/)
+
+    fireEvent.click(screen.getByRole('button', { name: /completed · prior/ }))
+    const priorMemory = await screen.findByRole('region', { name: 'Memory' })
+    fireEvent.click(within(priorMemory).getByText('Research notes'))
+    expect(within(priorMemory).getByText('Prior finding')).toBeVisible()
+    expect(priorMemory).not.toHaveTextContent('Current finding')
   })
 
   it('preserves row pages on refresh and resets them when the source count becomes available', async () => {

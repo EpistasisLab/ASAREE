@@ -275,6 +275,148 @@ describe('ProtocolCanvas connector adds', () => {
     })
   })
 
+  it.each([
+    { label: 'Memory on/off', type: 'boolean', path: 'config.enabled', levels: [false, true], defaultLabels: ['Disabled', 'Enabled'] },
+    { label: 'Memory levels', type: 'string', path: 'config.preset', levels: ['short_summary', 'summary'], defaultLabels: ['Short summary', 'Summary'] },
+  ])('creates $label with custom labels on a shared Memory node from its hover menu', async ({ label, type, path, levels, defaultLabels }) => {
+    let experiment: Experiment = {
+      id: 'experiment-1', name: 'Experiment', description: null, hypothesis: null, design_type: 'factorial', task_brief: null,
+      design_spec: { factors: [], metrics: [] }, measurement_plan: null, dataset_ids: [], dataset_id: null,
+      locked_at: null, locked_protocol_revision_id: null, locked_design_spec: null, locked_measurement_plan: null,
+      created_at: '', updated_at: '', archived_at: null,
+    }
+    vi.spyOn(experimentsApi, 'get').mockImplementation(async () => experiment)
+    const save = vi.spyOn(experimentsApi, 'update').mockImplementation(async (_id, patch) => {
+      experiment = { ...experiment, ...patch }
+      return experiment
+    })
+    const graph: ProtocolGraph = {
+      nodes: [
+        { id: 'a', type: 'agent', position: { x: 100, y: 200 }, data: defaultAgentNodeData('Researcher') },
+        { id: 'b', type: 'agent', position: { x: 300, y: 200 }, data: defaultAgentNodeData('Reviewer') },
+        { id: 'memory', type: 'memory', position: { x: 100, y: 0 }, data: defaultMemoryNodeData() },
+      ],
+      edges: ['a', 'b'].map((target) => ({ id: 'memory-' + target, source: 'memory', target, targetHandle: 'memory' })),
+    }
+    const { client } = renderCanvas(graph, 'experiment-1')
+    const makeFactor = document.querySelector<HTMLButtonElement>('[data-testid="rf__node-memory"] button[aria-label="Make experimental factor"]')
+    expect(makeFactor).not.toBeNull()
+    fireEvent.click(makeFactor!)
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Applies to Researcher, Reviewer')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Memory behavior' })).not.toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: label }))
+    if (path === 'config.enabled') expect(within(dialog).getByText(/Memory on summarizes older turns and saves findings/)).toBeInTheDocument()
+    const labelInputs = within(dialog).getAllByRole('textbox', { name: /level \d+ label/i })
+    expect(labelInputs.map((input) => (input as HTMLInputElement).value)).toEqual(defaultLabels)
+    const saveButton = within(dialog).getByRole('button', { name: 'Save factor' })
+    fireEvent.change(labelInputs[0], { target: { value: ' ' } })
+    expect(saveButton).toBeDisabled()
+    fireEvent.change(labelInputs[0], { target: { value: ` ${defaultLabels[1]} ` } })
+    expect(saveButton).toBeDisabled()
+    fireEvent.change(labelInputs[0], { target: { value: ' Custom baseline ' } })
+    fireEvent.click(saveButton)
+    await waitFor(() => expect(save).toHaveBeenCalledWith('experiment-1', expect.objectContaining({
+      design_spec: expect.objectContaining({
+        factors: [expect.objectContaining({ level_type: type, levels, level_labels: ['Custom baseline', ...defaultLabels.slice(1)] })],
+      }),
+    })))
+    await waitFor(() => {
+      const persisted = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))
+      expect(persisted?.nodes.find((item) => item.id === 'memory')?.data.factor_bindings?.[path]).toBeTruthy()
+      expect(persisted?.nodes.find((item) => item.id === 'a')?.data.factor_bindings).toBeUndefined()
+      expect(persisted?.nodes.find((item) => item.id === 'b')?.data.factor_bindings).toBeUndefined()
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.click(makeFactor!)
+    const reopened = await screen.findByRole('dialog')
+    expect(within(reopened).getByRole('textbox', { name: 'Level 1 label' })).toHaveValue('Custom baseline')
+  })
+
+  it('restores retired recent-turn settings and keeps the controls out of Memory and Reason + Act', async () => {
+    const user = userEvent.setup()
+    const roles = [
+      { id: 'writer', label: 'Writer', enabled: true, window: 5 },
+      { id: 'reviewer', label: 'Reviewer', enabled: true, window: null },
+      { id: 'editor', label: 'Editor', enabled: false, window: 4 },
+    ]
+    const graph: ProtocolGraph = {
+      nodes: [
+        { id: 'memory', type: 'memory', position: { x: 0, y: 0 }, data: defaultMemoryNodeData() },
+        ...roles.flatMap<ProtocolNode>(({ id, label, enabled, window }) => [
+          { id, type: 'agent', position: { x: 0, y: 0 }, data: defaultAgentNodeData(label) },
+          { id: id + '-pattern', type: 'pattern_reason_act', position: { x: 0, y: 0 }, data: {
+            ...defaultReasonActPatternNodeData(label + ' pattern'),
+            config: { ...defaultReasonActPatternNodeData().config, include_scratchpad: enabled, scratchpad_window: window, observation_format: 'summarized' },
+          } },
+        ]),
+      ],
+      edges: roles.flatMap(({ id }) => [
+        { id: id + '-memory', source: 'memory', target: id, targetHandle: 'memory' },
+        { id: id + '-edge', source: id + '-pattern', target: id, targetHandle: 'architectural_pattern' },
+      ]),
+    }
+    const { client } = renderCanvas(graph)
+
+    fireEvent.doubleClick(screen.getByTestId('rf__node-memory'))
+    const memory = within(await screen.findByRole('dialog'))
+    expect(memory.getByText(/Up to one paragraph/)).toBeInTheDocument()
+    await user.click(memory.getByRole('button', { name: 'Summary' }))
+    expect(memory.getByText(/Up to four paragraphs/)).toBeInTheDocument()
+    expect(memory.getByText('Shared memory · Writer, Reviewer, Editor')).toBeInTheDocument()
+    expect(memory.queryByText(/recent turns|Reason \+ Act settings/i)).not.toBeInTheDocument()
+    await user.click(memory.getByRole('button', { name: 'Close' }))
+
+    fireEvent.doubleClick(screen.getByTestId('rf__node-writer-pattern'))
+    const pattern = within(await screen.findByRole('dialog', { name: 'Writer pattern' }))
+    expect(pattern.queryByText(/advanced|recent turns/i)).not.toBeInTheDocument()
+    fireEvent.change(pattern.getByRole('spinbutton', { name: 'Max iterations' }), { target: { value: '25' } })
+    await waitFor(() => {
+      const persisted = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))
+      expect(persisted?.nodes.find((node) => node.id === 'writer-pattern')?.data.config).toMatchObject({
+        max_iterations: 25, include_scratchpad: true, scratchpad_window: 5, observation_format: 'raw',
+      })
+      expect(persisted?.nodes.find((node) => node.id === 'reviewer-pattern')?.data.config).toMatchObject({
+        include_scratchpad: true, scratchpad_window: 10,
+      })
+      expect(persisted?.nodes.find((node) => node.id === 'editor-pattern')?.data.config).toMatchObject({
+        include_scratchpad: true, scratchpad_window: 10,
+      })
+    })
+  })
+
+  it('sends the selected Memory behavior in a published Test Run', async () => {
+    const user = userEvent.setup()
+    const graph: ProtocolGraph = {
+      nodes: [
+        { id: 'agent', type: 'agent', position: { x: 100, y: 200 }, data: defaultAgentNodeData('Writer') },
+        { id: 'memory', type: 'memory', position: { x: 100, y: 0 }, data: {
+          ...defaultMemoryNodeData(),
+          config: { preset: 'summary', enabled: true, behavior: 'rolling_summary_and_sharing' },
+          factor_bindings: { 'config.behavior': 'Memory behavior' },
+        } },
+      ],
+      edges: [{ id: 'memory-agent', source: 'memory', target: 'agent', targetHandle: 'memory' }],
+    }
+    vi.spyOn(protocolsApi, 'get').mockResolvedValue({
+      id: 'protocol-1', published_revision_id: 'revision-1', published_revision: 1, graph,
+    } as Awaited<ReturnType<typeof protocolsApi.get>>)
+    vi.spyOn(protocolsApi, 'getRevision').mockResolvedValue({
+      id: 'revision-1', graph,
+    } as Awaited<ReturnType<typeof protocolsApi.getRevision>>)
+    const start = vi.spyOn(protocolsApi, 'testRun').mockResolvedValue(testRun())
+    renderCanvas(graph, null, 1)
+
+    await user.click(screen.getByRole('button', { name: 'Test Run' }))
+    const published = await screen.findByText('Published Memory · run published v1')
+    await user.click(within(published.parentElement!).getByRole('combobox', { name: 'Memory behavior' }))
+    await user.click(await screen.findByRole('option', { name: 'Rolling summary only' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Test Run (published v1)' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith('protocol-1', {
+      memory_selections: { 'Memory behavior': 'rolling_summary' },
+    }))
+  })
+
   it.each(['skill_selection', 'skill_toggle'] as const)('creates a %s skill factor from a shared node and binds every connected Agent', async (mode) => {
     const experiment = {
       id: 'experiment-1', name: 'Experiment', description: null, hypothesis: null, design_type: 'factorial', task_brief: null,
@@ -769,39 +911,71 @@ describe('ProtocolCanvas connector adds', () => {
     expect(screen.queryByRole('button', { name: /Create (another )?metric/ })).not.toBeInTheDocument()
   })
 
-  it.each([false, true])('keeps factor declarations when a bound Skill node is deleted (shared: %s)', async (shared) => {
-    const factorName = 'Skill enabled'
+  it.each([
+    { type: 'skill', shared: false, removesFactor: false },
+    { type: 'skill', shared: true, removesFactor: false },
+    { type: 'memory', shared: false, removesFactor: true },
+    { type: 'memory', shared: true, removesFactor: false },
+  ] as const)('handles factor declarations when a bound $type node is deleted (shared: $shared)', async ({ type, shared, removesFactor }) => {
+    const factorName = `${type} enabled`
+    const unrelatedFactor = { name: 'Other factor', levels: [true, false], level_type: 'boolean' as const }
     const experiment: Experiment = {
       id: 'experiment-1', name: 'Experiment', description: null, hypothesis: null, design_type: 'factorial', task_brief: null,
-      design_spec: { factors: [{ name: factorName, levels: [true, false], level_type: 'boolean' }], metrics: [] },
+      design_spec: { factors: [{ name: factorName, levels: [true, false], level_type: 'boolean' }, unrelatedFactor], metrics: [] },
       measurement_plan: null, dataset_ids: [], dataset_id: null, locked_at: null,
       locked_protocol_revision_id: null, locked_design_spec: null, locked_measurement_plan: null,
       created_at: '', updated_at: '', archived_at: null,
     }
-    vi.spyOn(experimentsApi, 'get').mockResolvedValue(experiment)
-    const save = vi.spyOn(experimentsApi, 'update').mockResolvedValue(experiment)
+    let storedExperiment = experiment
+    vi.spyOn(experimentsApi, 'get').mockImplementation(async () => storedExperiment)
+    const save = vi.spyOn(experimentsApi, 'update').mockImplementation(async (_, patch) => {
+      storedExperiment = { ...storedExperiment, design_spec: patch.design_spec ?? storedExperiment.design_spec }
+      return storedExperiment
+    })
     vi.spyOn(skillsApi, 'list').mockResolvedValue([])
     const graph: ProtocolGraph = {
       nodes: (shared ? ['a', 'b'] : ['a']).map((id) => ({
-        id, type: 'skill', position: { x: id === 'a' ? 100 : 300, y: 100 },
+        id, type, position: { x: id === 'a' ? 100 : 300, y: 100 },
         data: {
-          label: `Skill ${id}`, config: { skill_id: id, skill_name: `Skill ${id}`, enabled: true },
+          ...(type === 'memory' ? defaultMemoryNodeData() : {
+            config: { skill_id: id, skill_name: `Skill ${id}`, enabled: true },
+          }),
+          label: `${type} ${id}`,
           factor_bindings: { 'config.enabled': factorName },
         },
       })),
       edges: [],
     }
     const { client } = renderCanvas(graph, experiment.id)
-    fireEvent.doubleClick(await screen.findByText('Skill a'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete node' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    if (type === 'memory' && shared) {
+      const deleteButton = document.querySelector<HTMLButtonElement>('[data-testid="rf__node-a"] button[aria-label="Delete"]')
+      expect(deleteButton).not.toBeNull()
+      fireEvent.click(deleteButton!)
+    } else {
+      fireEvent.doubleClick(await screen.findByText(`${type} a`))
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete node' }))
+    }
+    const confirmation = within(await screen.findByRole('dialog', { name: 'Delete this node?' }))
+    if (removesFactor) {
+      expect(confirmation.getByText(`${factorName} will also be removed as a factor.`)).toBeInTheDocument()
+      save.mockRejectedValueOnce(new Error('Save failed'))
+      fireEvent.click(confirmation.getByRole('button', { name: 'Delete' }))
+      expect(await confirmation.findByRole('alert')).toHaveTextContent('Couldn’t remove the Memory factors.')
+      expect(client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))?.nodes.some((node) => node.id === 'a')).toBe(true)
+    }
+    fireEvent.click(confirmation.getByRole('button', { name: 'Delete' }))
 
     await waitFor(() => {
       const persisted = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))
       expect(persisted?.nodes.some((node) => node.id === 'a')).toBe(false)
     })
-    expect(save).not.toHaveBeenCalled()
-    expect(client.getQueryData<Experiment>(['experiments', experiment.id])?.design_spec?.factors).toEqual(experiment.design_spec?.factors)
+    if (removesFactor) {
+      expect(save).toHaveBeenCalledWith(experiment.id, { design_spec: { ...experiment.design_spec, factors: [unrelatedFactor] } })
+    } else {
+      expect(save).not.toHaveBeenCalled()
+    }
+    await waitFor(() => expect(client.getQueryData<Experiment>(['experiments', experiment.id])?.design_spec?.factors)
+      .toEqual(removesFactor ? [unrelatedFactor] : experiment.design_spec?.factors))
   })
 
   it('opens a bound factor from the Script inspector', async () => {

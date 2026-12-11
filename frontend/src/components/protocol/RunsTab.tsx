@@ -74,6 +74,7 @@ export function RunAllCellsButton({ protocol, experimentId, regenerationRequired
       nodes={protocol.graph.nodes as unknown as Node[]} edges={protocol.graph.edges as Edge[]} queryClient={client}
       onCancel={() => { setOpen(false); publishRunRequested.current = false; setRunPublishedRevision(undefined) }} onConfirm={() => confirmRun(preview.data!.id)}
       hasUnpublishedChanges={protocol.has_unpublished_changes} publishedRevision={protocol.published_revision}
+      protocolId={protocol.id} publishedRevisionId={protocol.published_revision_id}
       onPublishAndRun={() => { publishRunRequested.current = true; publish.mutate() }} isPublishing={publish.isPending} publishError={publish.error?.message}
       publishDisabled={publish.isPending || run.isPending || !!runPublishedRevision}
       confirmLabel={label} confirmDisabled={preview.data?.status !== 'awaiting_confirmation' || !pending || run.isPending || publish.isPending || !!runPublishedRevision}
@@ -254,6 +255,8 @@ function RunReplicateButton({
           onConfirm={() => runMutation.mutate()}
           hasUnpublishedChanges={protocol.has_unpublished_changes}
           publishedRevision={protocol.published_revision}
+          protocolId={protocol.id}
+          publishedRevisionId={protocol.published_revision_id}
           isPublishing={publishAndRunMutation.isPending}
           publishError={
             publishAndRunMutation.error instanceof ApiError && typeof publishAndRunMutation.error.detail === 'string'

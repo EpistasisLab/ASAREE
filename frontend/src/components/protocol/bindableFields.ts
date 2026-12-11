@@ -1,4 +1,5 @@
 import { sharedFactorGroup, factorScopeLabel, type SharedFactorKind } from '@/lib/sharedFactors'
+import { memoryBehaviorFactorPath, memoryFactorFields, memoryFactorPaths, type MemoryFactorPath } from '@/lib/memoryFactors'
 import type { ProtocolGraph } from '@/types/protocols'
 import type { Edge, Node } from '@xyflow/react'
 import { levelTypeOf, type LevelType } from './factorLevels'
@@ -230,10 +231,7 @@ export function bindableFieldsForNode(node: Node): BindableFieldSpec[] {
         { fieldPath: 'config.tool_names', label: 'Tools allowed', levelType: 'tool_names' },
       ]
     case 'memory':
-      // No runtime effect yet (Memory execution isn't implemented at all) --
-      // ships as declared capability only, matching Memory's existing
-      // status everywhere else in this codebase.
-      return [{ fieldPath: 'config.enabled', label: 'Enabled', levelType: 'boolean' }]
+      return memoryFactorPaths.map((fieldPath) => ({ fieldPath, ...memoryFactorFields[fieldPath] }))
     case 'output_parser':
       // Only `enabled`, not the field spec itself: "structured output vs.
       // prose" is a real treatment to compare (does asking for named values
@@ -251,9 +249,6 @@ export function bindableFieldsForNode(node: Node): BindableFieldSpec[] {
     case 'pattern_reason_act':
       return [
         { fieldPath: 'config.max_iterations', label: 'Max iterations', levelType: 'number' },
-        { fieldPath: 'config.include_scratchpad', label: 'Include scratchpad', levelType: 'boolean' },
-        { fieldPath: 'config.scratchpad_window', label: 'Scratchpad window', levelType: 'number' },
-        { fieldPath: 'config.observation_format', label: 'Observation format', levelType: 'string' },
       ]
     case 'pattern_single_agent_baseline':
       return [
@@ -299,7 +294,7 @@ export function bindableFieldsForNode(node: Node): BindableFieldSpec[] {
 
 export interface UnboundField {
   pickerGroup?: { id: string; label: string; category: string; componentId: string; componentLabel: string }
-  connectorFactor?: { kind: 'agent' | 'script' | 'tool' | 'persona' | 'skill' | 'sub_agent' | 'dataset' | 'knowledge' | 'model' | 'pattern'; nodeId: string; mode: LevelType; agentId?: string }
+  connectorFactor?: { kind: 'agent' | 'script' | 'tool' | 'persona' | 'skill' | 'sub_agent' | 'dataset' | 'knowledge' | 'model' | 'pattern' | 'memory'; nodeId: string; mode: LevelType; agentId?: string; memoryPath?: MemoryFactorPath }
   nodeId: string
   nodeLabel: string
   fieldPath: string
@@ -367,7 +362,7 @@ export function factorEditorField(nodes: Node[], edges: Edge[], factor: DesignFa
     factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string> ?? {})
       .filter(([, name]) => name !== factor.name)),
   } }))
-  return factorCreationFields(unbound, edges).find((field) =>
+  return factorCreationFields(unbound, edges, bindings).find((field) =>
     bindings.has(`${field.nodeId}:${field.fieldPath}`) && field.levelType === levelTypeOf(factor))
 }
 
@@ -493,13 +488,25 @@ export function unboundBindableFields(nodes: Node[], edges: Edge[]): UnboundFiel
 }
 
 /** Creation entries route connector choices through their dedicated factor dialogs. */
-export function factorCreationFields(nodes: Node[], edges: Edge[]): UnboundField[] {
+export function factorCreationFields(nodes: Node[], edges: Edge[], editingBindings?: ReadonlySet<string>): UnboundField[] {
   const fields = unboundBindableFields(nodes, edges).filter((field) => {
-    const kind = nodes.find((node) => node.id === field.nodeId)?.type
+    const node = nodes.find((candidate) => candidate.id === field.nodeId)
+    const kind = node?.type
+    if (kind === 'memory') {
+      const bindings = node?.data.factor_bindings as Record<string, string> | undefined
+      // Existing Memory behavior bindings keep their editor after the option is retired.
+      if (field.fieldPath === memoryBehaviorFactorPath && !editingBindings?.has(`${field.nodeId}:${field.fieldPath}`)) return false
+      return !memoryFactorPaths.some((path) => bindings?.[path])
+    }
     return !['script', 'mcp_tool', 'mcp_scikit_learn', 'mcp_client_tool'].includes(kind ?? '') && kind !== 'persona' && kind !== 'skill' && kind !== 'dataset' && kind !== 'okf_bundle' && kind !== 'okf_document'
       && !(kind === 'sub_agent' && field.fieldPath === 'active')
       && !isPatternNode(kind) && field.fieldPath !== PATTERN_FACTOR_PATH
   })
+  for (const field of fields) {
+    if (nodes.some((node) => node.id === field.nodeId && node.type === 'memory')) {
+      field.connectorFactor = { kind: 'memory', nodeId: field.nodeId, mode: field.levelType, memoryPath: field.fieldPath as MemoryFactorPath }
+    }
+  }
   for (const node of nodes.filter((node) => isPatternNode(node.type))) {
     const owners = nodes.filter((owner) => ['agent', 'sub_agent'].includes(owner.type ?? '') && edges.some((edge) => edge.source === node.id && edge.target === owner.id && edge.targetHandle === 'architectural_pattern'))
     for (const owner of owners.length ? owners : [undefined]) {
@@ -580,7 +587,8 @@ export function factorCreationFields(nodes: Node[], edges: Edge[]): UnboundField
     const node = nodes.find((candidate) => candidate.id === field.nodeId)!
     const kind = field.connectorFactor?.kind ?? node.type ?? 'node'
     const agentKinds = ['agent', 'sub_agent']
-    const targets = nodes.filter((candidate) => agentKinds.includes(candidate.type ?? '') && edges.some((edge) => edge.source === node.id && edge.target === candidate.id))
+    const targets = nodes.filter((candidate) => agentKinds.includes(candidate.type ?? '') && edges.some((edge) =>
+      edge.source === node.id && edge.target === candidate.id && (kind !== 'memory' || edge.targetHandle === 'memory')))
     const owner = field.connectorFactor?.kind === 'sub_agent' && field.connectorFactor.mode === 'boolean' ? targets.length === 1 ? targets[0] : undefined : agentKinds.includes(node.type ?? '') ? node : targets.length === 1 ? targets[0] : undefined
     const category = field.connectorFactor?.kind === 'script' ? 'Scripts' : field.connectorFactor?.kind === 'tool' ? 'Tools' : field.connectorFactor?.kind === 'sub_agent' ? 'Sub-Agents'
       : field.connectorFactor?.kind === 'persona' ? 'Personas'
@@ -594,17 +602,20 @@ export function factorCreationFields(nodes: Node[], edges: Edge[]): UnboundField
       : MODEL_NODE_TYPES.has(kind) ? 'Model'
       : kind.startsWith('pattern_') ? 'Pattern'
       : ({ skill: 'Skills', dataset: 'Datasets', mcp_tool: 'Tools', mcp_scikit_learn: 'Tools', mcp_client_tool: 'Tools', script: 'Tools', okf_bundle: 'Knowledge', okf_document: 'Knowledge', memory: 'Memory', output_parser: 'Output parser', critic_gate: 'Critic gate' } as Record<string, string>)[kind] ?? String(node.data.label || kind)
-    const connectorChoice = field.connectorFactor && field.connectorFactor.kind !== 'agent' && field.connectorFactor.kind !== 'model' && field.connectorFactor.kind !== 'pattern' && field.connectorFactor.mode !== 'boolean' && field.connectorFactor.mode !== 'tool_names' && field.connectorFactor.mode !== 'script_config'
+    const connectorChoice = field.connectorFactor && field.connectorFactor.kind !== 'agent' && field.connectorFactor.kind !== 'model' && field.connectorFactor.kind !== 'pattern' && field.connectorFactor.kind !== 'memory' && field.connectorFactor.mode !== 'boolean' && field.connectorFactor.mode !== 'tool_names' && field.connectorFactor.mode !== 'script_config'
     const sharedScope = field.connectorFactor && ['persona', 'skill', 'dataset', 'knowledge', 'script', 'tool', 'sub_agent', 'pattern'].includes(field.connectorFactor.kind)
       ? factorScopeLabel(graph, field.connectorFactor.nodeId, field.connectorFactor.kind as SharedFactorKind) : undefined
     const sharedRecipients = sharedScope && field.connectorFactor
       ? sharedFactorGroup(graph, field.connectorFactor.nodeId, field.connectorFactor.kind as SharedFactorKind).recipients.map((node) => node.id).sort() : []
-    const sharedScopeId = sharedRecipients.length === 1 ? sharedRecipients[0] : sharedRecipients.length ? `shared:${sharedRecipients.join(',')}` : undefined
+    const sharedMemoryTargets = kind === 'memory' && targets.length > 1 ? targets : []
+    const recipientIds = sharedMemoryTargets.length ? sharedMemoryTargets.map((target) => target.id).sort() : sharedRecipients
+    const sharedScopeId = recipientIds.length === 1 ? recipientIds[0] : recipientIds.length ? `shared:${recipientIds.join(',')}` : undefined
+    const sharedMemoryScope = sharedMemoryTargets.map((target) => String(target.data.label || target.id)).sort((a, b) => a.localeCompare(b)).join(', ')
     return {
       ...field,
       pickerGroup: {
         id: sharedScopeId ?? owner?.id ?? 'shared-unconnected',
-        label: sharedScope || (owner ? String(owner.data.label || 'Agent') : 'Shared or unconnected components'),
+        label: sharedScope || sharedMemoryScope || (owner ? String(owner.data.label || 'Agent') : 'Shared or unconnected components'),
         category,
         componentId: field.connectorFactor?.kind === 'pattern' ? field.connectorFactor.nodeId : connectorChoice ? `${field.nodeId}:${kind}` : node.id,
         componentLabel: field.connectorFactor?.kind === 'pattern' ? String(nodes.find((node) => node.id === field.connectorFactor?.nodeId)?.data.label || 'Pattern') : connectorChoice ? `${category} in this group` : String(node.data.label || kind),

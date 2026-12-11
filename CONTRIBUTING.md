@@ -141,13 +141,14 @@ The provider-operations integration was first tested against Motoro commit
 `227311f683e6be629ac4e7b2cc93a1ed1323d084`
 ([EpistasisLab/motoro#15](https://github.com/EpistasisLab/motoro/pull/15)). Motoro
 subsequently released those changes in `v0.14.0`. Motoro `v0.15.1` added native
-effort handling for Azure-hosted Claude. ASAREE now pins Motoro release tag
-`v0.16.0` (`07d3849f6e6f3fd80590629ca3ca249415a3a27a`), including native
+effort handling for Azure-hosted Claude. Motoro `v0.16.0` added native
 transaction-aware resource registration from
 [Motoro PR #26](https://github.com/EpistasisLab/motoro/pull/26). Manual creation
 and experiment imports share registration implementations while imports can own
-their transactions and defer connections. The installed-revision regression
-check verifies both the release tag and its resolved commit.
+their transactions and defer connections. ASAREE pins Motoro `v0.18.0`
+(`35c2b22289b443d2c6892153c1c1a1c5a8962589`), which supports Memory across execution
+patterns and provides trace activity flags. The installed-revision regression check
+verifies both the release tag and its resolved commit.
 For future integrations, **release Motoro first**
 and complete this sequence before ASAREE's
 production release:

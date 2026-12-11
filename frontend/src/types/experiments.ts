@@ -315,6 +315,7 @@ export interface ExperimentResults {
 export interface ResultNodeRun {
   node_id: string
   node_label: string
+  node_type?: string
   status: string
   bypassed?: boolean
   output_text: string | null

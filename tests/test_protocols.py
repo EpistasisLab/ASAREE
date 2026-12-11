@@ -13,6 +13,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from copy import deepcopy
+from datetime import UTC, datetime
 
 import pytest
 import pytest_asyncio
@@ -24,6 +25,7 @@ from asaree.models.database import dispose_engine, get_session
 from asaree.models.protocol_revision import ProtocolRevision
 from asaree.models.user import User
 from asaree.services.experiments import create_experiment
+from asaree.services.protocol_graph_schema import validate_full_tool_result_factors
 from asaree.services.protocol_revisions import get_published_revision, is_draft_published, publish_protocol
 from asaree.services.protocols import (
     create_protocol,
@@ -65,6 +67,68 @@ async def owner_id() -> AsyncIterator[uuid.UUID]:
         db_user = await db.get(User, uid)
         if db_user is not None:
             await db.delete(db_user)
+
+
+async def test_full_tool_results_in_new_publications_preserve_the_old_revision(owner_id: uuid.UUID) -> None:
+    old_config = {"observation_format": "summarized", "scratchpad_window": 7}
+    old_graph = {
+        "nodes": [
+            {"id": "pattern", "type": "pattern_reason_act", "data": {"config": old_config}},
+            {"id": "agent", "type": "agent", "data": {"pattern_override": {
+                "execution_pattern": "reason_act", "pattern_params": {"reason_act": old_config},
+            }}},
+        ],
+        "edges": [],
+    }
+    async with get_session() as db:
+        protocol = await create_protocol(db, name="Full tool results", owner_id=owner_id, graph=old_graph)
+        protocol_id = protocol.id
+        assert protocol.graph["nodes"][0]["data"]["config"]["observation_format"] == "raw"
+
+        # Reproduce a draft and published revision saved when truncation was selectable.
+        previous = ProtocolRevision(
+            protocol_id=protocol_id, revision=1, graph=old_graph, published_at=datetime.now(UTC),
+        )
+        db.add(previous)
+        await db.flush()
+        protocol.graph = old_graph
+        protocol.published_revision_id = previous.id
+        await db.flush()
+
+    try:
+        async with get_session() as db:
+            current_protocol = await get_protocol(db, protocol_id)
+            assert current_protocol is not None
+            current = await publish_protocol(db, current_protocol)
+            assert current.revision == 2
+            pattern, agent = current.graph["nodes"]
+            full_config = {"observation_format": "raw", "scratchpad_window": 7}
+            assert pattern["data"]["config"] == full_config
+            assert agent["data"]["pattern_override"]["pattern_params"]["reason_act"] == full_config
+            assert await publish_protocol(db, current_protocol) is current
+        async with get_session() as db:
+            historical = await db.get(ProtocolRevision, previous.id)
+            assert historical is not None
+            assert historical.graph["nodes"][0]["data"]["config"]["observation_format"] == "summarized"
+    finally:
+        async with get_session() as db:
+            await delete_protocol(db, protocol_id)
+
+
+def test_full_tool_results_require_retiring_format_factors() -> None:
+    graph = {"nodes": [{"type": "pattern_reason_act", "data": {
+        "factor_bindings": {"config.observation_format": "Formats"},
+    }}]}
+    with pytest.raises(ValueError, match="Remove the tool result detail factor"):
+        validate_full_tool_result_factors(graph, None)
+
+    graph = {"nodes": [{"type": "agent", "data": {"factor_bindings": {"pattern_override": "Patterns"}}}]}
+    level = {"execution_pattern": "reason_act", "pattern_params": {"reason_act": {"observation_format": "summarized"}}}
+    design = {"factors": [{"name": "Patterns", "levels": [level]}]}
+    with pytest.raises(ValueError, match="Resave the pattern factor"):
+        validate_full_tool_result_factors(graph, design)
+    level["pattern_params"]["reason_act"]["observation_format"] = "raw"
+    validate_full_tool_result_factors(graph, design)
 
 
 async def test_create_get_update_delete(owner_id: uuid.UUID) -> None:

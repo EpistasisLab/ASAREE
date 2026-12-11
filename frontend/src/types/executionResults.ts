@@ -1,5 +1,5 @@
 import type { DesignSpec, EvaluationArtifact, MetricObservation, MeasurementDirection } from './experiments'
-import type { DatasetRowSnapshot, NodeRunState } from './protocols'
+import type { DatasetRowSnapshot, NodeRunState, SavedMemory } from './protocols'
 
 export interface CursorPage<T> { items: T[]; next_cursor: string | null; total?: number }
 export type CellResultStatus = 'ready' | 'needs_attention' | 'awaiting_results'
@@ -118,10 +118,23 @@ export interface AttemptPreview {
   error: string | null; current: boolean; result: ExecutionPreview; usage: UsageSummary | null
 }
 export interface AttemptPage extends CursorPage<AttemptPreview> { slot: ExecutionSlot; legacy_result?: { metric_values: Record<string, unknown> | null; artifacts: unknown } | null }
+export interface ExecutionTraceStep {
+  id: string
+  sequence: number
+  iteration: number | null
+  phase: string
+  preview: string | null
+  has_model_call?: boolean
+  has_tool_call?: boolean
+  has_error?: boolean
+}
+
 export interface AttemptDetail {
   run_id: string; status: string; error: string | null; started_at: string | null; completed_at: string | null
   protocol_revision_id: string | null; dataset_row: DatasetRowSnapshot | null
   node_runs: Record<string, NodeRunState>; node_labels: Record<string, string>; usage: UsageSummary | null
+  node_types?: Record<string, string>
+  memories?: SavedMemory[]
   attempt_result: {
     metric_values?: Record<string, unknown>
     metric_evaluation?: { status: 'queued' | 'running' | 'completed' | 'failed' | 'skipped'; error?: string | null }

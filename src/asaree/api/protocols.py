@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 from sqlalchemy import cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +30,7 @@ from asaree.services.experiment_measurements import (
     blocking_measurement_plan_issues,
     validate_experiment_measurement_plan,
 )
+from asaree.services.experiment_run_results import _node_labels
 from asaree.services.experiment_versions import publication_matches_experiment, version_design_spec
 from asaree.services.experiments import get_experiment
 from asaree.services.factor_bindings import validate_factor_bindings
@@ -49,6 +50,7 @@ from asaree.services.protocol_execution import (
     validate_stage_plan,
 )
 from asaree.services.protocol_graph_schema import normalize_protocol_graph
+from asaree.services.protocol_memory import SavedMemory, list_saved_memory, memory_preview_factor_values
 from asaree.services.protocol_revisions import (
     get_published_revision,
     get_revision,
@@ -178,8 +180,15 @@ class TestRunFreshnessResponse(BaseModel):
     reasons: list[FreshnessReason]
 
 
+class TestRunNodeResponse(BaseModel):
+    id: str
+    type: str | None
+    label: str | None
+
+
 class TestRunExecutionSummaryResponse(BaseModel):
     node_runs: dict[str, Any]
+    nodes: list[TestRunNodeResponse] = Field(default_factory=list)
     started_at: datetime | None
     completed_at: datetime | None
     cancel_requested_at: datetime | None
@@ -198,6 +207,7 @@ class TestRunResponse(BaseModel):
     updated_at: datetime
     observations: list[dict[str, Any]]
     artifacts: list[dict[str, Any]]
+    memories: list[SavedMemory] = Field(default_factory=list)
     conversation: dict[str, Any] | None
     tested_published_revision: TestedPublishedRevisionResponse | None
     freshness: TestRunFreshnessResponse
@@ -208,6 +218,8 @@ class TestRunResponse(BaseModel):
 async def _test_run_response(db: DbSession, run: Any, protocol: Any, experiment: Any) -> TestRunResponse:
     result = await project_test_run_result(db, run=run, protocol=protocol, experiment=experiment)
     tested_revision = result.tested_published_revision
+    tested_graph = tested_revision.graph if tested_revision else {}
+    node_labels = _node_labels(tested_graph)
     return TestRunResponse(
         id=run.id,
         protocol_id=run.protocol_id,
@@ -219,6 +231,7 @@ async def _test_run_response(db: DbSession, run: Any, protocol: Any, experiment:
         updated_at=run.updated_at,
         observations=result.observations,
         artifacts=result.artifacts,
+        memories=await list_saved_memory(db, run.id, node_labels, graph=tested_graph),
         conversation=run.conversation,
         tested_published_revision=(
             {
@@ -237,6 +250,16 @@ async def _test_run_response(db: DbSession, run: Any, protocol: Any, experiment:
         },
         execution_summary={
             "node_runs": run.node_runs or {},
+            "nodes": [
+                TestRunNodeResponse(
+                    id=node["id"],
+                    type=node["type"] if isinstance(node.get("type"), str) else None,
+                    label=label if label != node["id"] else None,
+                )
+                for node in tested_graph.get("nodes") or []
+                if isinstance(node, dict) and isinstance(node.get("id"), str)
+                and (label := node_labels.get(node["id"])) is not None
+            ],
             "started_at": run.started_at,
             "completed_at": run.completed_at,
             "cancel_requested_at": run.cancel_requested_at,
@@ -295,6 +318,7 @@ class TestRunRequest(BaseModel):
     skill_selections: dict[str, str] | None = None
     persona_selections: dict[str, str] | None = None
     dataset_selections: dict[str, str] | None = None
+    memory_selections: dict[str, StrictBool | str] | None = None
 
 
 class NodePlayRequest(BaseModel):
@@ -308,6 +332,7 @@ class NodePlayRequest(BaseModel):
     skill_selections: dict[str, str] | None = None
     persona_selections: dict[str, str] | None = None
     dataset_selections: dict[str, str] | None = None
+    memory_selections: dict[str, StrictBool | str] | None = None
 
 
 async def _node_test_factor_values(
@@ -315,6 +340,7 @@ async def _node_test_factor_values(
 ) -> dict[str, Any]:
     try:
         return {
+            **memory_preview_factor_values(graph, body.memory_selections if body else None),
             **await test_sub_agent_factor_values(graph, body.sub_agent_selections if body else None, owner_id, node_id),
             **await test_script_factor_values(graph, body.script_selections if body else None, node_id),
             **await test_tool_factor_values(graph, body.tool_selections if body else None, owner_id, node_id),
@@ -718,6 +744,7 @@ async def create_test_run_endpoint(
             protocol_revision_id=revision.id,
             dataset_row=dataset_row,
             factor_values={
+                **memory_preview_factor_values(revision.graph, body.memory_selections if body else None),
                 **await test_sub_agent_factor_values(
                     revision.graph, body.sub_agent_selections if body else None, user.id
                 ),

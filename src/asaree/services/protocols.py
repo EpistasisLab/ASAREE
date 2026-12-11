@@ -90,7 +90,7 @@ async def create_protocol(
         name=name,
         description=description,
         experiment_id=experiment_id,
-        graph=normalize_protocol_graph(graph) if graph is not None else dict(_DEFAULT_GRAPH),
+        graph=normalize_protocol_graph(graph, full_tool_results=True) if graph is not None else dict(_DEFAULT_GRAPH),
         owner_id=owner_id,
     )
     db.add(protocol)
@@ -158,7 +158,7 @@ async def update_protocol(
     if protocol is None:
         return None
     if isinstance(fields.get("graph"), dict):
-        fields = {**fields, "graph": normalize_protocol_graph(fields["graph"])}
+        fields = {**fields, "graph": normalize_protocol_graph(fields["graph"], full_tool_results=True)}
     skill_change = ("experiment_id" in fields or (
         isinstance(fields.get("graph"), dict)
         and skill_projection(fields["graph"]) != skill_projection(protocol.graph)

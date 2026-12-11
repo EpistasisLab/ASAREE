@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { ChevronDown, ChevronUp } from 'lucide-react'
+import { ChevronDown, ChevronUp, MessagesSquare, UserRound } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationMessage } from '@/types/protocols'
+import { RunNodeIcon } from './RunNodeIcon'
 
 // The literal id the backend uses for the human on both ends of a
 // conversation: the opening question comes from "user", and the entry agent's
@@ -61,6 +62,7 @@ function MessageBody({ parts }: { parts: ConversationMessage['parts'] }) {
 export function ConversationTranscript({
   conversation,
   agentNames,
+  agentTypes,
   className,
 }: {
   conversation: Conversation
@@ -68,6 +70,7 @@ export function ConversationTranscript({
   // agents the way the canvas does. Ids that aren't on the canvas (a node
   // deleted since the run) fall back to the raw id rather than disappearing.
   agentNames: Map<string, string>
+  agentTypes?: ReadonlyMap<string, string | undefined>
   className?: string
 }) {
   const nameOf = (id: string) => (id === USER_PARTICIPANT ? 'You' : agentNames.get(id) ?? id)
@@ -87,6 +90,7 @@ export function ConversationTranscript({
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
+          <MessagesSquare aria-hidden="true" className="size-3.5 shrink-0 text-[color:var(--node-label)]" />
           <p className="truncate text-sm font-medium text-[color:var(--node-label)]">Agent conversation flow</p>
           <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{stateLabel}</span>
           <span className="text-xs text-muted-foreground">{conversation.messages.length}</span>
@@ -111,8 +115,11 @@ export function ConversationTranscript({
               key={message.message_id}
               className={`rounded-md border px-2.5 py-2 text-sm ${failed ? 'border-destructive/35 bg-destructive/10' : 'bg-background/60'}`}
             >
-              <p className="mb-1 flex items-baseline gap-1.5 text-xs text-muted-foreground">
-                <span className="font-medium">
+              <p className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                {message.from_agent_id === USER_PARTICIPANT
+                  ? <UserRound aria-hidden="true" className="size-3.5 shrink-0" />
+                  : <RunNodeIcon type={agentTypes?.get(message.from_agent_id) ?? 'agent'} />}
+                <span className="min-w-0 break-words font-medium">
                   {nameOf(message.from_agent_id)} → {nameOf(message.to_agent_id)}
                 </span>
                 {badge && <span className={badge.className}>{badge.label}</span>}

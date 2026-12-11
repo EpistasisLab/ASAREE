@@ -19,12 +19,19 @@ _LEGACY_MODEL_NODE_TYPES = {
 _LEGACY_MODEL_HANDLES = frozenset({"ai", "llm"})
 
 
-def normalize_protocol_graph(graph: dict[str, Any]) -> dict[str, Any]:
+def _reason_act_override_config(override: Any) -> dict[str, Any] | None:
+    if not isinstance(override, dict) or override.get("execution_pattern") not in (None, "reason_act"):
+        return None
+    params = override.get("pattern_params")
+    config = params.get("reason_act") if isinstance(params, dict) else None
+    return config if isinstance(config, dict) else None
+
+
+def normalize_protocol_graph(graph: dict[str, Any], *, full_tool_results: bool = False) -> dict[str, Any]:
     """Return *graph* with legacy Model discriminators made canonical.
 
-    Only schema-owned node ``type`` and edge handle fields are rewritten.
-    Node ids, labels, prompts, and arbitrary config values are opaque user
-    data and must never be changed by a vocabulary migration.
+    Draft writes and new publications can also normalize Reason + Act tool
+    results. Historical published graphs retain their saved observation format.
     """
     normalized = deepcopy(graph)
     nodes = normalized.get("nodes")
@@ -35,6 +42,13 @@ def normalize_protocol_graph(graph: dict[str, Any]) -> dict[str, Any]:
             node_type = node.get("type")
             if isinstance(node_type, str) and node_type in _LEGACY_MODEL_NODE_TYPES:
                 node["type"] = _LEGACY_MODEL_NODE_TYPES[node_type]
+            data = node.get("data")
+            if full_tool_results and isinstance(data, dict):
+                config = data.get("config") if node_type == "pattern_reason_act" else (
+                    _reason_act_override_config(data.get("pattern_override"))
+                )
+                if isinstance(config, dict) and "observation_format" in config:
+                    config["observation_format"] = "raw"
 
     edges = normalized.get("edges")
     if isinstance(edges, list):
@@ -45,6 +59,30 @@ def normalize_protocol_graph(graph: dict[str, Any]) -> dict[str, Any]:
                 if edge.get(field) in _LEGACY_MODEL_HANDLES:
                     edge[field] = "model"
     return normalized
+
+
+def validate_full_tool_result_factors(graph: dict[str, Any], design_spec: dict[str, Any] | None) -> None:
+    """Keep a new publication from varying the retired truncated-results setting."""
+    pattern_factors = set()
+    for node in graph.get("nodes") or []:
+        data = node.get("data") if isinstance(node, dict) else None
+        if not isinstance(data, dict):
+            continue
+        bindings = data.get("factor_bindings") or {}
+        if node.get("type") == "pattern_reason_act" and "config.observation_format" in bindings:
+            raise ValueError(
+                f"Remove the tool result detail factor {bindings['config.observation_format']!r} before publishing."
+            )
+        if name := bindings.get("pattern_override"):
+            pattern_factors.add(name)
+    for factor in (design_spec or {}).get("factors") or []:
+        name = factor.get("name")
+        if name not in pattern_factors:
+            continue
+        for level in factor.get("levels") or []:
+            config = _reason_act_override_config(level)
+            if config is not None and config.get("observation_format", "raw") != "raw":
+                raise ValueError(f"Resave the pattern factor {name!r} with full tool results before publishing.")
 
 
 def functional_protocol_graph(graph: dict[str, Any]) -> dict[str, Any]:

@@ -15,7 +15,14 @@ function nodeLabel(node: Node): string {
 // (Dialog/DialogContent/DialogFooter, Cancel + destructive Delete) for the
 // same reason that one exists: a click or keystroke shouldn't be able to
 // silently discard part of a protocol.
-export function DeleteNodeConfirmDialog({ nodes, onCancel, onConfirm }: { nodes: Node[]; onCancel: () => void; onConfirm: () => void }) {
+export function DeleteNodeConfirmDialog({ nodes, factorNames = [], deleting = false, error, onCancel, onConfirm }: {
+  nodes: Node[]
+  factorNames?: string[]
+  deleting?: boolean
+  error?: string
+  onCancel: () => void
+  onConfirm: () => void
+}) {
   const isSingle = nodes.length === 1
 
   return (
@@ -31,14 +38,20 @@ export function DeleteNodeConfirmDialog({ nodes, onCancel, onConfirm }: { nodes:
           <DialogDescription>
             {isSingle ? `"${nodeLabel(nodes[0])}"` : `These ${nodes.length} nodes`} and their connections will be removed from the
             canvas. This can't be undone.
+            {factorNames.length > 0 && (
+              <span className="mt-2 block">
+                {factorNames.join(', ')} {factorNames.length === 1 ? 'will also be removed as a factor.' : 'will also be removed as factors.'}
+              </span>
+            )}
           </DialogDescription>
         </DialogHeader>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <DialogFooter>
-          <Button variant="outline" onClick={onCancel}>
+          <Button variant="outline" onClick={onCancel} disabled={deleting}>
             Cancel
           </Button>
-          <Button variant="destructive" onClick={onConfirm}>
-            Delete
+          <Button variant="destructive" onClick={onConfirm} disabled={deleting}>
+            {deleting ? 'Deleting…' : 'Delete'}
           </Button>
         </DialogFooter>
       </DialogContent>

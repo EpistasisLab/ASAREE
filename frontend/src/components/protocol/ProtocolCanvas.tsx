@@ -67,6 +67,7 @@ import { ApiError, experimentsApi, protocolsApi, type RowSelection } from '@/api
 import { NodeResourceIssuesProvider } from './NodeResourceIssues'
 import { CONNECTOR_HANDLES } from '@/lib/coordinationStrategy'
 import { graphWithFactorBaseline, reconcileFactorBaselines, type FactorBindingDiscrepancy } from '@/lib/factorBindings'
+import { displayFactorName } from '@/lib/factorLabels'
 import { newNodeId } from '@/lib/nodeId'
 import { handoffPeers, promptReferenceScope } from '@/lib/promptReferences'
 import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, protocolGraphQueryKey, protocolRevisionQueryKey, serializeProtocolGraph, toPersistedGraph } from '@/lib/protocolGraph'
@@ -2278,8 +2279,6 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     }
     return { id: agent.id, label, recentTurns, openSettings: pattern ? () => setSelectedNodeId(pattern.id) : undefined }
   })
-  // Removing a node or field leaves its factor declared and unbound for
-  // explicit design review. Factor dialogs handle intentional factor removal.
   function updateNodeData(
     nodeId: string,
     data:
@@ -2333,6 +2332,35 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     const relatedEdges = edges.filter((e) => e.source === nodeId || e.target === nodeId)
     setPendingDelete({ nodes: [node], edges: relatedEdges })
   }
+
+  const memoryFactorsToRemove = (() => {
+    if (!experimentId || !pendingDelete?.nodes.some((node) => node.type === 'memory')) return []
+    const deleting = new Set(pendingDelete.nodes.map((node) => node.id))
+    const remainingFactors = new Set(nodes.filter((node) => !deleting.has(node.id))
+      .flatMap((node) => Object.values((node.data.factor_bindings as Record<string, string> | undefined) ?? {})))
+    return [...new Set(pendingDelete.nodes.filter((node) => node.type === 'memory')
+      .flatMap((node) => Object.values((node.data.factor_bindings as Record<string, string> | undefined) ?? {}))
+      .filter((name) => !remainingFactors.has(name)))]
+  })()
+
+  function finishNodeDeletion(deletion: NonNullable<typeof pendingDelete>) {
+    if (deletion.resolve) {
+      deletion.resolve({ nodes: deletion.nodes, edges: deletion.edges })
+    } else {
+      deleteNode(deletion.nodes[0].id)
+    }
+    setPendingDelete(null)
+  }
+
+  const deleteMemoryFactorsMutation = useMutation({
+    mutationFn: async ({ id, names }: { id: string; names: string[] }) => {
+      const fresh = await experimentsApi.get(id)
+      const factors = fresh.design_spec?.factors ?? []
+      const remaining = factors.filter((factor) => !names.includes(factor.name))
+      if (remaining.length === factors.length) return fresh
+      return experimentsApi.update(id, { design_spec: { ...fresh.design_spec, factors: remaining } })
+    },
+  })
 
   return (
     <ProtocolCanvasActionsProvider value={canvasActions}>
@@ -2728,19 +2756,27 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       {pendingDelete && (
         <DeleteNodeConfirmDialog
           nodes={pendingDelete.nodes}
+          factorNames={memoryFactorsToRemove.map(displayFactorName)}
+          deleting={deleteMemoryFactorsMutation.isPending}
+          error={deleteMemoryFactorsMutation.isError ? 'Couldn’t remove the Memory factors. Try again.' : undefined}
           onCancel={() => {
+            if (deleteMemoryFactorsMutation.isPending) return
             pendingDelete.resolve?.(false)
             setPendingDelete(null)
+            deleteMemoryFactorsMutation.reset()
           }}
-          onConfirm={() => {
-            if (pendingDelete.resolve) {
-              pendingDelete.resolve({ nodes: pendingDelete.nodes, edges: pendingDelete.edges })
-            } else {
-              // requestDeleteNode's path -- no xyflow deletion pending, just
-              // remove the node for real now that the user confirmed.
-              deleteNode(pendingDelete.nodes[0].id)
+          onConfirm={async () => {
+            if (experimentLocked || deleteMemoryFactorsMutation.isPending) return
+            if (experimentId && memoryFactorsToRemove.length > 0) {
+              try {
+                const updated = await deleteMemoryFactorsMutation.mutateAsync({ id: experimentId, names: memoryFactorsToRemove })
+                queryClient.setQueryData(['experiments', experimentId], updated)
+                void queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
+              } catch {
+                return
+              }
             }
-            setPendingDelete(null)
+            finishNodeDeletion(pendingDelete)
           }}
         />
       )}

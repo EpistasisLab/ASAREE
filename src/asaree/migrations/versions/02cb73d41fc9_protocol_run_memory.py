@@ -20,8 +20,9 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["protocol_run_id"], ["protocol_runs.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("protocol_run_id", "memory_node_id"),
         sa.CheckConstraint("preset IN ('short_summary', 'summary')", name="protocol_run_memory_preset"),
+        if_not_exists=True,
     )
 
 
 def downgrade() -> None:
-    op.drop_table("protocol_run_memory")
+    op.drop_table("protocol_run_memory", if_exists=True)

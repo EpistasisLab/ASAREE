@@ -93,8 +93,8 @@ dev = [
 ]
 
 [tool.uv.sources]
-# v0.17.1 preserves completed Agent output when a Memory contribution is blank.
-motoro = { git = "https://github.com/EpistasisLab/motoro.git", tag = "v0.17.1" }
+# v0.18.0 supports Memory across execution patterns and includes trace activity flags.
+motoro = { git = "https://github.com/EpistasisLab/motoro.git", tag = "v0.18.0" }
 asaree-workspace-core = { path = "workspace-core", editable = true }
 # Every mcp-servers/ package is declared here, including asaree-sklearn-core
 # (which the six servers each depend on): uv resolves `tool.uv.sources` from

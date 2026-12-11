@@ -168,19 +168,11 @@ async def initialize_memory(attempt_id: uuid.UUID, memory: MemoryConnection) -> 
         )
 
 
-def render_memory(contributions: list[Contribution], preset: MemoryPreset) -> str | None:
-    """Bound the combined prompt by UTF-8 bytes using four bytes per estimated token."""
-    remaining = 1024 if preset == "short_summary" else 4096
-    entries = []
-    for contribution in reversed(contributions):
-        entry = f"- {contribution['agent_label']}: {contribution['text']}".encode()
-        line = entry[:remaining].decode(errors="ignore").rstrip()
-        if line:
-            entries.append(line)
-        remaining -= len(entry) + 1
-        if remaining <= 0:
-            break
-    return "\n".join(reversed(entries)) or None
+def render_memory(contributions: list[Contribution]) -> str | None:
+    """Render every visible contribution in publication order."""
+    return "\n\n".join(
+        f"- {entry['agent_label']}: {entry['text']}" for entry in contributions
+    ) or None
 
 
 async def read_memory(attempt_id: uuid.UUID, memory: MemoryConnection) -> str | None:
@@ -190,7 +182,7 @@ async def read_memory(attempt_id: uuid.UUID, memory: MemoryConnection) -> str | 
     staged = _staged.get()
     if staged is not None and staged[0] == attempt_id:
         entries.extend(entry for node_id, entry in staged[1] if node_id == memory.node_id)
-    return render_memory(entries, memory.preset)
+    return render_memory(entries)
 
 
 async def publish_memory(attempt_id: uuid.UUID, memory_node_id: str, contribution: Contribution) -> None:

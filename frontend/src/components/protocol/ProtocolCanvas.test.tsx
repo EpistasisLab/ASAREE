@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, datasetsApi, experimentsApi, mcpServersApi, personasApi, protocolsApi, skillsApi } from '@/api/client'
+import { datasetsApi, experimentsApi, mcpServersApi, personasApi, protocolsApi, skillsApi } from '@/api/client'
 import { protocolGraphQueryKey } from '@/lib/protocolGraph'
 import type { FactorBindingDiscrepancy } from '@/lib/factorBindings'
 import type { Experiment } from '@/types/experiments'
@@ -333,26 +333,8 @@ describe('ProtocolCanvas connector adds', () => {
     expect(within(reopened).getByRole('textbox', { name: 'Level 1 label' })).toHaveValue('Custom baseline')
   })
 
-  it('can retry loading the Memory token limit', async () => {
-    const user = userEvent.setup()
-    vi.spyOn(protocolsApi, 'getMemoryPresetLimits')
-      .mockRejectedValueOnce(new ApiError(422, 'Unsupported path'))
-      .mockResolvedValue({ short_summary: 384, summary: 1536 })
-    renderCanvas({
-      nodes: [{ id: 'memory', type: 'memory', position: { x: 0, y: 0 }, data: defaultMemoryNodeData() }],
-      edges: [],
-    })
-
-    fireEvent.doubleClick(screen.getByTestId('rf__node-memory'))
-    const dialog = within(await screen.findByRole('dialog'))
-    expect(await dialog.findByText('Couldn’t load the token limit (HTTP 422).')).toBeInTheDocument()
-    await user.click(dialog.getByRole('button', { name: 'Retry' }))
-    expect(await dialog.findByText('Up to 384 tokens for key facts, decisions, and tool outcomes.')).toBeInTheDocument()
-  })
-
   it('opens Recent turns settings from Memory and saves full tool results', async () => {
     const user = userEvent.setup()
-    vi.spyOn(protocolsApi, 'getMemoryPresetLimits').mockResolvedValue({ short_summary: 384, summary: 1536 })
     const roles = [
       { id: 'writer', label: 'Writer', window: 5 },
       { id: 'reviewer', label: 'Reviewer', window: 10 },
@@ -377,9 +359,9 @@ describe('ProtocolCanvas connector adds', () => {
 
     fireEvent.doubleClick(screen.getByTestId('rf__node-memory'))
     const memory = within(await screen.findByRole('dialog'))
-    expect(await memory.findByText('Up to 384 tokens for key facts, decisions, and tool outcomes.')).toBeInTheDocument()
+    expect(memory.getByText(/One concise paragraph/)).toBeInTheDocument()
     await user.click(memory.getByRole('button', { name: 'Summary' }))
-    expect(memory.getByText('Up to 1,536 tokens, with more room for evidence and unresolved work.')).toBeInTheDocument()
+    expect(memory.getByText(/Three to four paragraphs/)).toBeInTheDocument()
     expect(memory.getByRole('list', { name: 'Recent turns by Agent' })).toHaveTextContent('Writer · 5 recent turns')
     expect(memory.getByRole('list', { name: 'Recent turns by Agent' })).toHaveTextContent('Reviewer · 10 recent turns')
     await user.click(memory.getByRole('button', { name: 'Reason + Act settings for Writer' }))

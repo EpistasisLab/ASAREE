@@ -2615,6 +2615,21 @@ def test_memory_behavior_factor_requires_three_levels_and_valid_preview_values()
         validate_factor_bindings({"factors": [factor]}, graph)
 
 
+def test_shared_memory_keeps_every_contribution_in_full() -> None:
+    older: pm.Contribution = {
+        "agent_node_id": "a", "agent_run_id": "run-a", "agent_label": "Researcher",
+        "text": "First finding.\n\nSupporting evidence.",
+    }
+    long_note = "é" * 4096
+    middle = {**older, "agent_run_id": "run-b", "text": long_note}
+    newest = {**older, "agent_run_id": "run-c", "agent_label": "Reviewer", "text": "Latest finding."}
+
+    assert pm.render_memory([older, middle, newest]) == (
+        f"- Researcher: First finding.\n\nSupporting evidence.\n\n- Researcher: {long_note}\n\n"
+        "- Reviewer: Latest finding."
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_metadata", [False, True])
 async def test_agent_memory_uses_the_factor_and_attempt_in_the_normal_runner(
@@ -2629,7 +2644,7 @@ async def test_agent_memory_uses_the_factor_and_attempt_in_the_normal_runner(
     notes: dict[tuple[uuid.UUID, str], list[pm.Contribution]] = {}
 
     async def read(attempt_id, connection):
-        return pm.render_memory(notes.get((attempt_id, connection.node_id), []), connection.preset)
+        return pm.render_memory(notes.get((attempt_id, connection.node_id), []))
 
     async def publish(attempt_id, memory_node_id, contribution):
         notes.setdefault((attempt_id, memory_node_id), []).append(contribution)

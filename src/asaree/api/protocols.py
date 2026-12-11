@@ -14,7 +14,6 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
-from motoro.runner import ReasonActMemoryConfig
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 from sqlalchemy import cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONPATH
@@ -51,13 +50,7 @@ from asaree.services.protocol_execution import (
     validate_stage_plan,
 )
 from asaree.services.protocol_graph_schema import normalize_protocol_graph
-from asaree.services.protocol_memory import (
-    MEMORY_PRESETS,
-    MemoryPreset,
-    SavedMemory,
-    list_saved_memory,
-    memory_preview_factor_values,
-)
+from asaree.services.protocol_memory import SavedMemory, list_saved_memory, memory_preview_factor_values
 from asaree.services.protocol_revisions import (
     get_published_revision,
     get_revision,
@@ -448,11 +441,6 @@ async def list_protocols_endpoint(
 ) -> list[ProtocolResponse]:
     protocols = await list_protocols(db, owner_id=user.id, experiment_id=experiment_id)
     return [await _protocol_response(db, p) for p in protocols]
-
-
-@router.get("/memory-preset-limits")
-async def get_memory_preset_limits(_user: CurrentUser) -> dict[MemoryPreset, int]:
-    return {preset: ReasonActMemoryConfig(preset=preset).max_output_tokens for preset in MEMORY_PRESETS}
 
 
 @router.get("/{protocol_id}", response_model=ProtocolResponse)

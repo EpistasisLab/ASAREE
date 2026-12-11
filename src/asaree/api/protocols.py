@@ -231,7 +231,7 @@ async def _test_run_response(db: DbSession, run: Any, protocol: Any, experiment:
         updated_at=run.updated_at,
         observations=result.observations,
         artifacts=result.artifacts,
-        memories=await list_saved_memory(db, run.id, node_labels),
+        memories=await list_saved_memory(db, run.id, node_labels, graph=tested_graph),
         conversation=run.conversation,
         tested_published_revision=(
             {

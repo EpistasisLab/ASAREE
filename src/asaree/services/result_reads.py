@@ -1268,7 +1268,12 @@ async def read_attempt_detail(db: AsyncSession, scope: ResultScope, run_id: uuid
         **dict(run),
         "run_id": str(run["id"]),
         "node_labels": node_labels,
-        "memories": await list_saved_memory(db, run_id, node_labels),
+        "node_types": {
+            node["id"]: node["type"]
+            for node in (scope.graph or {}).get("nodes") or []
+            if isinstance(node, dict) and isinstance(node.get("id"), str) and isinstance(node.get("type"), str)
+        },
+        "memories": await list_saved_memory(db, run_id, node_labels, graph=scope.graph or {}),
         "usage": run["usage_summary"],
         "protocol_revision_id": str(run["protocol_revision_id"]) if run["protocol_revision_id"] else None,
     }

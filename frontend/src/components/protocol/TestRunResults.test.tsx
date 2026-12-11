@@ -45,18 +45,23 @@ describe('TestRunResults', () => {
       memories: [
         {
           node_id: 'memory-1', node_label: 'Published notes',
+          connected_agent_labels: ['Published Analyst', 'Reviewer'],
           contributions: [{
             agent_run_id: 'agent-run-id', agent_label: 'Published Analyst', text: 'Found the baseline.',
             metadata: { output_tokens: 384, finish_reason: 'length' },
           }],
         },
-        { node_id: 'memory-2', node_label: 'Spare notes', contributions: [] },
+        { node_id: 'memory-2', node_label: 'Spare notes', connected_agent_labels: ['Reviewer'], contributions: [] },
       ],
     })} nodeNames={new Map([['memory-1', 'Draft notes'], ['agent-1', 'Draft Analyst']])} onClose={vi.fn()} />)
 
     const memory = screen.getByRole('region', { name: 'Memory' })
+    expect(within(memory).getByText('Shared with Published Analyst, Reviewer')).toBeVisible()
+    expect(within(memory).getByText('Private to Reviewer')).toBeVisible()
     fireEvent.click(within(memory).getByText('Published notes'))
-    expect(within(memory).getByText('Published Analyst')).toBeVisible()
+    const author = within(memory).getByText('Published Analyst')
+    expect(author).toBeVisible()
+    expect(author.closest('p')?.querySelector('.lucide-bot')).toBeInTheDocument()
     expect(within(memory).getByText('Found the baseline.')).toBeVisible()
     expect(within(memory).getByText('384 output tokens · Output limit reached')).toBeVisible()
     expect(memory).not.toHaveTextContent(/memory-1|agent-run-id|Draft/)
@@ -187,6 +192,44 @@ describe('TestRunResults', () => {
       const progress = within(await screen.findByRole('region', { name: 'Node progress' }))
       expect(progress.getByText('Published agent')).toBeInTheDocument()
       expect(progress.queryByText(/Memory|Canvas node|memory-node-id/)).not.toBeInTheDocument()
+      expect(getRevision).toHaveBeenCalledWith('protocol-1', 'revision-1')
+    } finally {
+      getRevision.mockRestore()
+    }
+  })
+
+  it('loads Memory connections from the tested revision when the result only has the saved notes', async () => {
+    const getRevision = vi.spyOn(protocolsApi, 'getRevision').mockResolvedValue({
+      id: 'revision-1', protocol_id: 'protocol-1', revision: 7, published_at: '2026-09-16T11:59:00Z',
+      graph: {
+        nodes: [
+          { id: 'agent-1', type: 'agent', position: { x: 0, y: 0 }, data: defaultAgentNodeData('Published analyst') },
+          { id: 'agent-2', type: 'agent', position: { x: 0, y: 0 }, data: defaultAgentNodeData('Published reviewer') },
+          { id: 'private-notes', type: 'memory', position: { x: 0, y: 0 }, data: defaultMemoryNodeData() },
+          { id: 'shared-notes', type: 'memory', position: { x: 0, y: 0 }, data: defaultMemoryNodeData() },
+        ],
+        edges: [
+          { id: 'private-1', source: 'private-notes', target: 'agent-1', targetHandle: 'memory' },
+          { id: 'shared-1', source: 'shared-notes', target: 'agent-1', targetHandle: 'memory' },
+          { id: 'shared-2', source: 'shared-notes', target: 'agent-2', targetHandle: 'memory' },
+        ],
+      },
+    })
+    try {
+      const run = testRun({
+        memories: [
+          { node_id: 'private-notes', node_label: 'Personal notes', contributions: [] },
+          { node_id: 'shared-notes', node_label: 'Shared notes', contributions: [] },
+        ],
+      })
+      run.execution_summary.nodes = [{ id: 'agent-1', type: 'agent', label: 'Published analyst' }]
+      render(<QueryClientProvider client={new QueryClient()}>
+        <ProtocolTestRunResults run={run} nodeNames={new Map([['agent-1', 'Draft analyst']])} onClose={vi.fn()} />
+      </QueryClientProvider>)
+
+      const memory = within(await screen.findByRole('region', { name: 'Memory' }))
+      expect(await memory.findByText('Private to Published analyst')).toBeVisible()
+      expect(memory.getByText('Shared with Published analyst, Published reviewer')).toBeVisible()
       expect(getRevision).toHaveBeenCalledWith('protocol-1', 'revision-1')
     } finally {
       getRevision.mockRestore()

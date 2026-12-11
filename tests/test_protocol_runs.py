@@ -409,7 +409,7 @@ async def test_test_run_public_api_exposes_live_evidence_resources_and_freshness
             graph={"nodes": [
                 {"id": "agent-1", "type": "agent", "data": {"label": "Analyst"}},
                 {"id": "memory-1", "type": "memory", "data": {"label": "Analysis notes"}},
-            ], "edges": []},
+            ], "edges": [{"source": "memory-1", "target": "agent-1", "targetHandle": "memory"}]},
         )
         revision = await publish_protocol(db, protocol)
         response = await protocol_api.create_test_run_endpoint(protocol.id, owner, db)
@@ -466,6 +466,7 @@ async def test_test_run_public_api_exposes_live_evidence_resources_and_freshness
         assert latest.memories == [{
             "node_id": "memory-1",
             "node_label": "Analysis notes",
+            "connected_agent_labels": ["Analyst"],
             "contributions": [{
                 "agent_run_id": "agent-run", "agent_label": "Analyst", "text": "Found the reference data.",
             }],

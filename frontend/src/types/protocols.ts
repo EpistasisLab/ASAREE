@@ -210,6 +210,7 @@ export interface TestRunResourceUsage {
 export interface SavedMemory {
   node_id: string
   node_label: string
+  connected_agent_labels?: string[]
   contributions: {
     agent_run_id: string
     agent_label: string

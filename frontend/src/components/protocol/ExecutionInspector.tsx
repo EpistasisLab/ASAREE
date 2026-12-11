@@ -35,6 +35,7 @@ function attemptAsReplicate(slot: ExecutionSlot, detail: AttemptDetail): ResultR
   const nodes: ResultNodeRun[] = Object.entries(detail.node_runs).filter(([, node]) =>
     !!node.run_id || !!node.output_text || !!node.error || ['running', 'failed', 'cancelled'].includes(node.status),
   ).map(([id, node]) => ({ node_id: id, node_label: detail.node_labels[id] ?? id, status: node.status,
+    node_type: detail.node_types?.[id],
     bypassed: node.bypassed, output_text: node.output_text ?? null, error: node.error ?? null,
     agent_run_id: node.run_id ?? null, input_tokens: usage?.by_node?.[id]?.input_tokens ?? null, output_tokens: usage?.by_node?.[id]?.output_tokens ?? null, total_tokens: usage?.by_node?.[id]?.total_tokens ?? null, cost_usd: usage?.by_node?.[id]?.cost_usd ?? null,
     unresolved_reference_labels: (node.unresolved_references ?? []).map(ref => typeof ref === 'string' ? detail.node_labels[ref] ?? ref : String(ref)),

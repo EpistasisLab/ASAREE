@@ -88,7 +88,17 @@ def scope(**changes):
 
 async def test_attempt_memory_is_read_after_scope_check_with_friendly_fallbacks():
     attempt_id = uuid.uuid4()
-    selected = scope(graph={"nodes": [{"id": "memory-id", "type": "memory", "data": {"label": "Notes"}}]})
+    selected = scope(graph={
+        "nodes": [
+            {"id": "memory-id", "type": "memory", "data": {"label": "Notes"}},
+            {"id": "reader-id", "type": "agent", "data": {"label": "Reader"}},
+            {"id": "reviewer-id", "type": "sub_agent", "data": {"label": "Reviewer"}},
+        ],
+        "edges": [
+            {"source": "memory-id", "target": target, "targetHandle": "memory"}
+            for target in ("reader-id", "reviewer-id", "reader-id")
+        ],
+    })
     db = AsyncMock()
     result = MagicMock()
     db.execute.return_value = result
@@ -115,6 +125,7 @@ async def test_attempt_memory_is_read_after_scope_check_with_friendly_fallbacks(
     assert set(db.scalars.await_args.args[0].compile().params.values()) == {attempt_id}
     assert detail["memories"] == [{
         "node_id": "memory-id", "node_label": "Notes",
+        "connected_agent_labels": ["Reader", "Reviewer"],
         "contributions": [{
             "agent_run_id": "agent-run", "agent_label": "Agent", "text": "A finding.",
             "metadata": {"output_tokens": 384, "finish_reason": "length"},
@@ -1067,6 +1078,7 @@ async def test_current_attempt_history_and_rerun_rollups(results_db):
     assert detail["memories"] == [{
         "node_id": "memory-id",
         "node_label": "Research notes",
+        "connected_agent_labels": [],
         "contributions": [{
             "agent_run_id": "agent-run", "agent_label": "Researcher", "text": "Only the first Attempt saved this.",
         }],

@@ -14,6 +14,7 @@ vi.mock('@/api/client', async importOriginal => {
   return { ...actual, experimentsApi: { ...actual.experimentsApi,
     getExecutionSummary: vi.fn(), listExecutionCells: vi.fn(), listExecutions: vi.fn(), getExecutionFactorOptions: vi.fn(),
     getCellMetricObservations: vi.fn(),
+    getExecutionNodeText: vi.fn(), getExecutionTrace: vi.fn(),
     listExecutionAttempts: vi.fn(), getExecutionAttempt: vi.fn(), getRunResults: vi.fn(), getExecutionCell: vi.fn(), getExecutionNeighbors: vi.fn(), getUsageDistribution: vi.fn(),
   } }
 })
@@ -56,6 +57,39 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers() })
 
 describe('bounded Results reads', () => {
+  it('shows the recorded node and trace activities in replicate details', async () => {
+    vi.mocked(experimentsApi.getExecutionAttempt).mockResolvedValue({
+      ...detail,
+      node_labels: { agent: 'Researcher', tools: 'Fetch report' },
+      node_types: { agent: 'agent', tools: 'tool_step' },
+      node_runs: {
+        agent: { status: 'completed', run_id: 'agent-run', output_text: null },
+        tools: { status: 'completed', output_text: 'Report fetched' },
+      },
+    })
+    vi.mocked(experimentsApi.getExecutionNodeText).mockResolvedValue({ text: 'Review the report', next_offset: null })
+    vi.mocked(experimentsApi.getExecutionTrace).mockResolvedValue({
+      items: [
+        { id: 'sense', sequence: 0, iteration: 0, phase: 'sense', preview: null },
+        { id: 'decide', sequence: 1, iteration: 0, phase: 'reason', preview: null, has_model_call: true },
+        { id: 'act', sequence: 2, iteration: 0, phase: 'act', preview: null, has_tool_call: true, has_error: true },
+      ],
+      next_after: null,
+    })
+    mount(<ResultsInspectorPanel experimentId="experiment" experiment={experiment}
+      selection={{ type: 'execution', slotId: 'slot-1', scope: {} }} onClose={vi.fn()} />)
+
+    expect((await screen.findByRole('button', { name: /Researcher/ })).querySelector('.lucide-bot')).not.toBeNull()
+    expect(screen.getByRole('button', { name: /Fetch report/ }).querySelector('.lucide-cog')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'View trace' }))
+    const reason = within(await screen.findByRole('button', { name: /Step 1 · reason/ }))
+    const act = within(screen.getByRole('button', { name: /Step 2 · act/ }))
+    expect(reason.getByRole('img', { name: 'Model call' })).toBeInTheDocument()
+    expect(act.getByRole('img', { name: 'Tool call' })).toBeInTheDocument()
+    expect(act.getByRole('img', { name: 'Error' })).toBeInTheDocument()
+    expect(within(screen.getByRole('button', { name: /Step 0 · sense/ })).queryByRole('img')).not.toBeInTheDocument()
+  })
+
   it('shows the failed node and underlying cause on a Runs replicate row', async () => {
     vi.mocked(experimentsApi.listExecutions).mockResolvedValue({ items: [{
       ...slot, status: 'failed', error: 'Scoring stage failed: Workspace not initialized.\nReviewer failed: Provider quota exceeded.',

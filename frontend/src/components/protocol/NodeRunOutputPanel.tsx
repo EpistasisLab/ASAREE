@@ -7,6 +7,7 @@ import { referenceLabel } from '@/lib/promptReferences'
 import { cn, hashToChartHue } from '@/lib/utils'
 import type { NodeRunState } from '@/types/protocols'
 import type { RunStep } from '@/types/runs'
+import { TraceActivityIcons } from './TraceActivityIcons'
 
 function toolCallSummary(toolCall: Record<string, unknown> | null): string | null {
   if (!toolCall) return null
@@ -18,6 +19,8 @@ function StepRow({ step }: { step: RunStep }) {
   const [expanded, setExpanded] = useState(false)
   const accent = hashToChartHue(step.phase)
   const preview = toolCallSummary(step.tool_call) ?? (typeof step.output === 'string' ? step.output : null)
+  const hasError = step.tool_call?.success === false
+    || (typeof step.output === 'object' && step.output !== null && 'error' in step.output && step.output.error != null)
 
   return (
     <div className="rounded-lg border bg-background/50">
@@ -37,6 +40,7 @@ function StepRow({ step }: { step: RunStep }) {
         >
           {step.phase}
         </span>
+        <TraceActivityIcons hasModelCall={!!step.llm_call} hasToolCall={!!step.tool_call} hasError={hasError} />
         {preview && <span className="truncate text-xs text-muted-foreground">{preview}</span>}
       </button>
       {expanded && (

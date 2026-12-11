@@ -10,8 +10,9 @@ import { nodeDisplayNames, type NamedNode } from '@/lib/nodeNames'
 import { protocolRevisionQueryKey } from '@/lib/protocolGraph'
 import { TERMINAL_RUN_STATUSES, nodeRunBadge } from '@/lib/protocolRun'
 import type { EvaluationArtifact, MetricObservation } from '@/types/experiments'
-import type { TestRun, TestRunResourceUsage } from '@/types/protocols'
+import type { ProtocolGraph, SavedMemory, TestRun, TestRunResourceUsage } from '@/types/protocols'
 import { ConversationTranscript } from './ConversationTranscript'
+import { RunNodeIcon } from './RunNodeIcon'
 import { SavedMemoryPanel } from './SavedMemoryPanel'
 import { useDraggableOverlay } from './useDraggableOverlay'
 
@@ -96,13 +97,36 @@ interface TestRunResultsProps {
 
 export function ProtocolTestRunResults(props: Omit<TestRunResultsProps, 'revisionNodes'>) {
   const { run } = props
-  const revisionId = run.protocol_revision_id
+  const revisionId = run.protocol_revision_id ?? run.tested_published_revision?.id
+  const missingConnections = run.memories?.some((memory) => !memory.connected_agent_labels?.length)
   const revision = useQuery({
     queryKey: protocolRevisionQueryKey(run.protocol_id, revisionId),
     queryFn: () => protocolsApi.getRevision(run.protocol_id, revisionId!),
-    enabled: !!revisionId && !run.execution_summary.nodes?.length,
+    enabled: !!revisionId && (!run.execution_summary.nodes?.length || !!missingConnections),
   })
-  return <TestRunResults {...props} revisionNodes={revision.data?.graph.nodes} />
+  const graph = revision.data?.graph
+  const displayRun = graph && missingConnections
+    ? { ...run, memories: withMemoryConnections(run.memories ?? [], graph) }
+    : run
+  return <TestRunResults {...props} run={displayRun} revisionNodes={graph?.nodes} />
+}
+
+function withMemoryConnections(memories: SavedMemory[], graph: ProtocolGraph): SavedMemory[] {
+  const agentNames = nodeDisplayNames(graph.nodes.filter((node) => node.type === 'agent' || node.type === 'sub_agent'))
+  const recipients = new Map<string, Map<string, string>>()
+  for (const edge of graph.edges) {
+    if (edge.targetHandle !== 'memory') continue
+    const name = agentNames.get(edge.target)
+    if (!name) continue
+    const agents = recipients.get(edge.source) ?? new Map<string, string>()
+    agents.set(edge.target, name)
+    recipients.set(edge.source, agents)
+  }
+  return memories.map((memory) => {
+    if (memory.connected_agent_labels?.length) return memory
+    const agents = recipients.get(memory.node_id)
+    return agents ? { ...memory, connected_agent_labels: [...agents.values()] } : memory
+  })
 }
 
 export function TestRunResults({
@@ -219,7 +243,12 @@ export function TestRunResults({
                       ? (running ? 'Available' : 'Not invoked')
                       : badge?.label
                     return <details key={nodeId} className="rounded-lg border bg-background/45">
-                      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2"><ChevronRight className="size-3.5 text-muted-foreground [[open]>&]:rotate-90" /><span className="font-medium">{name}</span>{badge && <Badge className={`ml-auto ${badge.className}`}>{label}</Badge>}</summary>
+                      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2">
+                        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground [[open]>&]:rotate-90" />
+                        <RunNodeIcon type={type ?? 'agent'} />
+                        <span className="min-w-0 break-words font-medium">{name}</span>
+                        {badge && <Badge className={`ml-auto ${badge.className}`}>{label}</Badge>}
+                      </summary>
                       <div className="border-t px-3 py-2 text-xs">{nodeRun.output_text ? <pre className="font-mono whitespace-pre-wrap">{nodeRun.output_text}</pre> : <p className="text-muted-foreground">No output recorded yet.</p>}{nodeRun.error && <p className="mt-2 text-destructive">{nodeRun.error}</p>}</div>
                     </details>
                   })}
@@ -230,7 +259,7 @@ export function TestRunResults({
         )}
 
         <SavedMemoryPanel key={run.id} memories={run.memories} />
-        {run.conversation && <ConversationTranscript conversation={run.conversation} agentNames={names} />}
+        {run.conversation && <ConversationTranscript conversation={run.conversation} agentNames={names} agentTypes={types} />}
         {run.observations.length > 0 ? (
           <section className="space-y-2"><h3 className="text-sm font-medium">Metric observations</h3><div className="grid gap-2 sm:grid-cols-2">{run.observations.map((item) => <ObservationCard key={item.metric_id} observation={item} artifacts={run.artifacts} />)}</div></section>
         ) : TERMINAL_RUN_STATUSES.has(run.status) ? <p className="text-sm text-muted-foreground">No runtime metrics were declared.</p> : null}

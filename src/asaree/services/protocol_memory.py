@@ -47,18 +47,31 @@ class Contribution(SavedContribution):
 class SavedMemory(TypedDict):
     node_id: str
     node_label: str
+    connected_agent_labels: list[str]
     contributions: list[SavedContribution]
 
 
 async def list_saved_memory(
-    db: AsyncSession, attempt_id: uuid.UUID, node_labels: dict[str, str],
+    db: AsyncSession, attempt_id: uuid.UUID, node_labels: dict[str, str], *, graph: dict[str, Any],
 ) -> list[SavedMemory]:
-    """Project saved contributions for an Attempt already verified by the caller."""
+    """Project saved contributions and connections for a verified Attempt."""
     rows = await db.scalars(
         select(ProtocolRunMemory)
         .where(ProtocolRunMemory.protocol_run_id == attempt_id)
         .order_by(ProtocolRunMemory.memory_node_id)
     )
+    agent_ids = {
+        node["id"] for node in graph.get("nodes") or []
+        if isinstance(node, dict) and node.get("type") in ("agent", "sub_agent") and isinstance(node.get("id"), str)
+    }
+    connected: dict[str, dict[str, str]] = defaultdict(dict)
+    for edge in graph.get("edges") or []:
+        if not isinstance(edge, dict) or edge.get("targetHandle") != "memory":
+            continue
+        source, target = edge.get("source"), edge.get("target")
+        if isinstance(source, str) and isinstance(target, str) and target in agent_ids:
+            label = node_labels.get(target)
+            connected[source][target] = label if label and label != target else "Agent"
     memories: list[SavedMemory] = []
     for row in rows:
         node_label = node_labels.get(row.memory_node_id)
@@ -77,6 +90,7 @@ async def list_saved_memory(
         memories.append({
             "node_id": row.memory_node_id,
             "node_label": node_label if node_label and node_label != row.memory_node_id else "Memory",
+            "connected_agent_labels": list(connected[row.memory_node_id].values()),
             "contributions": contributions,
         })
     return sorted(memories, key=lambda memory: memory["node_label"].casefold())

@@ -40,10 +40,7 @@ export function CircleNode({
   label: string
   placeholder: string
   handleId: string
-  // Dashed ring signals "not yet functional" scaffolding (Memory) --
-  // distinct from `warning`, which flags a genuinely missing required field
-  // (e.g. McpToolNode-as-Tool with no server/tool picked yet) rather than a
-  // permanent non-implementation.
+  // Legacy Memory nodes use a dashed ring until a summary preset is selected.
   dashed?: boolean
   // One message, or several if this node has more than one real issue at
   // once -- see WarningBadge's own comment for how these render.

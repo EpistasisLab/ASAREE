@@ -338,7 +338,8 @@ export const experimentsApi = {
       measurement_plan?: MeasurementPlan | null
       measurement_validation_protocol_id?: string | null
       metric_recommendations?: MetricRecommendationMetadata | null
-      // A timestamp to archive, null to unarchive -- canvas menu's Archive/Unarchive action.
+      // A timestamp to archive, null to restore. Refused while runs are active;
+      // an archived experiment rejects every other change until restored.
       archived_at?: string | null
       // The experiment's whole attached-dataset list, in canvas wiring order
       // -- a full replacement, not a merge ([] detaches everything). Sent

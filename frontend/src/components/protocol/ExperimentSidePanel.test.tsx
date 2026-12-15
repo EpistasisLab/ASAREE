@@ -1,12 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
+import type { Experiment } from '@/types/experiments'
+import type { Protocol } from '@/types/protocols'
 import { ExperimentSidePanel } from './ExperimentSidePanel'
 
-vi.mock('./DesignTab', () => ({ DesignTab: () => null }))
-vi.mock('./RunsTab', () => ({ RunsTab: () => null }))
+vi.mock('./DesignTab', () => ({ DesignTab: () => <p>Design editor</p> }))
+vi.mock('./RunsTab', () => ({ RunsTab: () => <p>Run controls</p> }))
 vi.mock('./ResultsTab', () => ({ ResultsTab: () => null }))
-vi.mock('./ExperimentVersionView', () => ({ ExperimentVersionDesign: () => null, ExperimentVersionRuns: () => null }))
+vi.mock('./ExperimentVersionView', () => ({ ExperimentVersionDesign: ({ label }: { label: string }) => <p>Design of {label}</p>, ExperimentVersionRuns: ({ versionId }: { versionId?: string }) => <p>Runs of {versionId}</p> }))
 
 function Navigation() {
   const location = useLocation()
@@ -22,6 +24,20 @@ function mount(url: string) {
       isLoading={false} needsInitialGeneration={false} regenerationRequired={false} unboundFactors={[]} onResultSelection={vi.fn()} />
   </MemoryRouter>)
 }
+
+it('shows an archived experiment without mounting its editor or run controls', () => {
+  render(<MemoryRouter>
+    <ExperimentSidePanel archived experiment={{ id: 'e', name: 'Old study' } as Experiment} protocolId="p"
+      protocol={{ id: 'p', graph: { nodes: [], edges: [] }, published_revision_id: 'v1' } as unknown as Protocol}
+      canvasRef={{ current: null }} isLoading={false} needsInitialGeneration={false} regenerationRequired={false}
+      unboundFactors={[]} onResultSelection={vi.fn()} />
+  </MemoryRouter>)
+  expect(screen.getByText('Design of Archived experiment')).toBeInTheDocument()
+  expect(screen.queryByText('Design editor')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Open Runs panel' }))
+  expect(screen.getByText('Runs of v1')).toBeInTheDocument()
+  expect(screen.queryByText('Run controls')).not.toBeInTheDocument()
+})
 
 describe('experiment panel URL navigation', () => {
   it('switches Results title-bar tabs and restores the selection with browser history', async () => {

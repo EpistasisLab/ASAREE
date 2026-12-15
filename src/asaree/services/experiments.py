@@ -205,7 +205,7 @@ async def update_experiment(
     experiment created with a placeholder name straight from the GUI,
     ``design_spec`` (a full replacement, not a merge) from the protocol
     canvas's factor-binding UI, or ``archived_at`` (a timestamp to archive,
-    ``None`` to unarchive) from the canvas menu's Archive/Unarchive action.
+    ``None`` to unarchive) from the GUI's Archive/Restore action.
     Same allow-listed setattr idiom as ``services.protocols.update_protocol``.
 
     Datasets are NOT settable here -- they're join-table rows now, not a

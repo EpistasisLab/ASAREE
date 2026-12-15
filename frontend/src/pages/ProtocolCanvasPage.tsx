@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ReactFlowProvider } from '@xyflow/react'
-import { Lock, Target, type LucideIcon } from 'lucide-react'
+import { Archive, ArchiveRestore, Lock, Target, type LucideIcon } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { AppHeader } from '@/components/AppHeader'
 import { ExperimentSidePanel } from '@/components/protocol/ExperimentSidePanel'
@@ -204,6 +204,26 @@ function ProtocolPublicationControl({ protocol, experimentId, draftBusy }: { pro
   )
 }
 
+function RestoreExperimentButton({ experimentId }: { experimentId: string }) {
+  const queryClient = useQueryClient()
+  const restoreMutation = useMutation({
+    mutationFn: () => experimentsApi.update(experimentId, { archived_at: null }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['experiments', experimentId], updated)
+      void queryClient.invalidateQueries({ queryKey: ['experiments'] })
+    },
+  })
+  return (
+    <div className="flex items-center gap-2">
+      {restoreMutation.isError && <p role="alert" className="text-destructive">Could not restore this experiment. {restoreMutation.error.message}</p>}
+      <Button variant="outline" size="sm" disabled={restoreMutation.isPending} onClick={() => restoreMutation.mutate()}>
+        <ArchiveRestore className="size-4" />
+        Restore
+      </Button>
+    </div>
+  )
+}
+
 // One protocol per experiment is a V1 UX convention enforced here (find the
 // first protocol tagged with this experiment, or lazily create one), not a
 // schema constraint -- Protocol.experiment_id is nullable and a protocol is
@@ -271,6 +291,9 @@ export function ProtocolCanvasPage() {
     ? factorBindingDiscrepancies(experimentQuery.data.design_spec, protocolQuery.data.graph)
     : []
   const versionsQuery = useQuery({ queryKey: ['protocols', protocolQuery.data?.id, 'revisions'], queryFn: () => protocolsApi.listRevisions(protocolQuery.data!.id), enabled: !!protocolQuery.data?.id, refetchInterval: versionBrowserOpen ? 5000 : false })
+  // Archived experiments open read-only: the editable canvas and Design tab never
+  // mount, so neither can autosave. The server rejects changes and runs as well.
+  const archived = !!experimentQuery.data?.archived_at
   const experimentVersions = versionsQuery.data?.filter(item => item.experiment_snapshot != null).sort((a, b) => b.revision - a.revision)
   const hasChanges = !!protocolQuery.data?.has_unpublished_changes || draftBusy
   const publishedVersion = protocolQuery.data?.published_revision
@@ -290,21 +313,24 @@ export function ProtocolCanvasPage() {
         <div className="flex shrink-0 items-center gap-3">
           {/* Straight back to the list -- this canvas IS the experiment view
               now, so there's no intermediate detail page left to go up to. */}
-          <Link to="/experiments" className="text-sm text-muted-foreground hover:underline">
-            ← Experiments
+          <Link to={archived ? '/experiments?view=archived' : '/experiments'} className="text-sm text-muted-foreground hover:underline">
+            ← {archived ? 'Archived experiments' : 'Experiments'}
           </Link>
-          {experimentQuery.data && (versionId ? <span className="text-lg font-semibold">{experimentQuery.data.name}</span> : <EditableExperimentName experiment={experimentQuery.data} />)}
+          {experimentQuery.data && (versionId || archived ? <span className="text-lg font-semibold">{experimentQuery.data.name}</span> : <EditableExperimentName experiment={experimentQuery.data} />)}
           {experimentQuery.data?.locked_at && <span className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 py-1 text-xs font-medium text-primary"><Lock className="size-3" /> Locked</span>}
+          {archived && <span className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium text-muted-foreground"><Archive className="size-3" /> Archived · read-only</span>}
           {!versionId && resultsExperiment && <TopBarStats experiment={resultsExperiment} summary={runSummary.data} />}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-3 rounded-md border bg-card px-3 py-2 text-xs" aria-label="Experiment version controls">
           <Button variant="ghost" size="sm" disabled={!experimentVersions?.length} onClick={() => { setVersionSearch(''); setVersionBrowserOpen(true) }}>Version history</Button>
           <p className="text-muted-foreground">{versionId ? 'Canvas, Design, Runs, and Results show this saved version · read-only.'
+            : archived ? 'This experiment is archived. Restore it to make changes or run it.'
             : !publishedVersion ? 'Publish the experiment to create its first version.'
               : hasChanges ? `Changes are not published. Runs and Results use version ${publishedVersion}.`
                 : 'Canvas, Design, Runs, and Results use this published version.'}</p>
           {versionsQuery.isError && <p role="alert" className="text-destructive">Could not load experiment versions.</p>}
-          {protocolQuery.data && experimentId && !versionId && (
+          {archived && experimentId && !versionId && <div className="ml-auto"><RestoreExperimentButton experimentId={experimentId} /></div>}
+          {protocolQuery.data && experimentId && !versionId && !archived && (
             <div className="ml-auto">
               <ProtocolPublicationControl protocol={protocolQuery.data} experimentId={experimentId} draftBusy={draftBusy} />
             </div>
@@ -314,7 +340,7 @@ export function ProtocolCanvasPage() {
         <Dialog open={versionBrowserOpen} onOpenChange={setVersionBrowserOpen}>
           <DialogContent className="sm:max-w-xl">
             <DialogHeader><DialogTitle>Browse experiment versions</DialogTitle></DialogHeader>
-            {protocolQuery.data && <ExperimentVersionHistory versions={experimentVersions ?? []} protocolId={protocolQuery.data.id} publishedId={protocolQuery.data.published_revision_id} selectedId={versionId} search={versionSearch} onSearch={setVersionSearch} onSelect={id => { setVersionId(id === protocolQuery.data.published_revision_id ? '' : id); setResultSelection(null); setVersionBrowserOpen(false) }} />}
+            {protocolQuery.data && <ExperimentVersionHistory versions={experimentVersions ?? []} protocolId={protocolQuery.data.id} publishedId={protocolQuery.data.published_revision_id} selectedId={versionId} search={versionSearch} readOnly={archived} onSearch={setVersionSearch} onSelect={id => { setVersionId(id === protocolQuery.data.published_revision_id ? '' : id); setResultSelection(null); setVersionBrowserOpen(false) }} />}
           </DialogContent>
         </Dialog>
 
@@ -325,6 +351,7 @@ export function ProtocolCanvasPage() {
             resultsExperiment={resultsExperiment}
             version={version}
             viewingHistory={!!versionId}
+            archived={archived}
             onDraftBusyChange={setDraftBusy}
             protocolId={protocolQuery.data?.id}
             protocol={protocolQuery.data}
@@ -337,13 +364,18 @@ export function ProtocolCanvasPage() {
             selectedResultCellId={resultSelection?.type === 'cell' ? resultSelection.cellId ?? null : null}
           />
 
-          {protocolQuery.isLoading ? (
+          {/* Wait for the experiment too, so an archived one never mounts the editor. */}
+          {protocolQuery.isLoading || experimentQuery.isLoading ? (
             <Skeleton className="flex-1" />
           ) : protocolQuery.isError || !protocolQuery.data ? (
             <p className="text-sm text-muted-foreground">Could not load this experiment's protocol.</p>
           ) : (
             <Card className="relative flex-1 overflow-hidden p-0">
-              <div className={versionId ? 'hidden' : 'h-full'}>
+              {archived ? !versionId && (
+                <ReactFlowProvider>
+                  <ExperimentVersionCanvas version={protocolQuery.data} label="Archived experiment" />
+                </ReactFlowProvider>
+              ) : <div className={versionId ? 'hidden' : 'h-full'}>
               <ReactFlowProvider>
                 <ProtocolCanvas
                   key={protocolQuery.data.id}
@@ -361,8 +393,8 @@ export function ProtocolCanvasPage() {
                   bindingDiscrepancies={bindingDiscrepancies}
                 />
               </ReactFlowProvider>
-              </div>
-              {versionId && <ReactFlowProvider>{version ? <ExperimentVersionCanvas key={version.id} version={version} /> : <p role="status" className="p-3 text-sm text-muted-foreground">{versionsQuery.isError ? 'Could not load this experiment version. Return to draft to continue.' : 'Loading experiment version…'}</p>}</ReactFlowProvider>}
+              </div>}
+              {versionId && <ReactFlowProvider>{version ? <ExperimentVersionCanvas key={version.id} version={version} label={`Version ${version.revision}`} /> : <p role="status" className="p-3 text-sm text-muted-foreground">{versionsQuery.isError ? 'Could not load this experiment version. Return to draft to continue.' : 'Loading experiment version…'}</p>}</ReactFlowProvider>}
               {experimentId && resultsExperiment && <ResultsInspectorPanel experimentId={experimentId} experiment={resultsExperiment} selection={resultSelection} onClose={() => setResultSelection(null)} />}
             </Card>
           )}

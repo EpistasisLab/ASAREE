@@ -19,6 +19,7 @@ from sqlalchemy import cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from asaree.api.archived import reject_archived, require_runnable
 from asaree.deps import CurrentUser, DbSession
 from asaree.models.dataset import RegisteredDataset
 from asaree.models.protocol_revision import ProtocolRevision
@@ -403,6 +404,13 @@ async def _get_owned_protocol(db: DbSession, protocol_id: uuid.UUID, user: Curre
     return protocol
 
 
+async def _get_editable_protocol(db: DbSession, protocol_id: uuid.UUID, user: CurrentUser) -> Any:
+    protocol = await _get_owned_protocol(db, protocol_id, user)
+    if protocol.experiment_id is not None:
+        reject_archived(await get_experiment(db, protocol.experiment_id))
+    return protocol
+
+
 async def _protocol_response(db: DbSession, protocol: Any) -> ProtocolResponse:
     published = await get_published_revision(db, protocol)
     return ProtocolResponse(
@@ -472,7 +480,7 @@ async def get_protocol_endpoint(protocol_id: uuid.UUID, user: CurrentUser, db: D
 async def update_protocol_endpoint(
     protocol_id: uuid.UUID, body: UpdateProtocolRequest, user: CurrentUser, db: DbSession
 ) -> ProtocolResponse:
-    existing_protocol = await _get_owned_protocol(db, protocol_id, user)
+    existing_protocol = await _get_editable_protocol(db, protocol_id, user)
     fields = body.model_dump(exclude_unset=True)
     if existing_protocol.experiment_id and {"graph", "experiment_id"}.intersection(fields):
         experiment = await get_experiment(db, existing_protocol.experiment_id)
@@ -498,7 +506,7 @@ async def publish_protocol_endpoint(
     body: VersionAnnotationsRequest | None = None,
 ) -> ProtocolResponse:
     """Make the current autosaved canvas the immutable version future runs use."""
-    protocol = await _get_owned_protocol(db, protocol_id, user)
+    protocol = await _get_editable_protocol(db, protocol_id, user)
     published = await get_published_revision(db, protocol)
     try:
         # Strategy before shape: the acyclic requirement is a pipeline
@@ -619,7 +627,7 @@ async def update_protocol_revision_endpoint(
     protocol_id: uuid.UUID, revision_id: uuid.UUID, body: VersionAnnotationsRequest,
     user: CurrentUser, db: DbSession,
 ) -> ProtocolRevisionResponse:
-    await _get_owned_protocol(db, protocol_id, user)
+    await _get_editable_protocol(db, protocol_id, user)
     revision = await get_revision(db, revision_id)
     if revision is None or revision.protocol_id != protocol_id:
         raise HTTPException(status_code=404, detail="No such protocol revision")
@@ -632,7 +640,7 @@ async def update_protocol_revision_endpoint(
 
 @router.delete("/{protocol_id}", status_code=204)
 async def delete_protocol_endpoint(protocol_id: uuid.UUID, user: CurrentUser, db: DbSession) -> None:
-    protocol = await _get_owned_protocol(db, protocol_id, user)
+    protocol = await _get_editable_protocol(db, protocol_id, user)
     if protocol.experiment_id:
         experiment = await get_experiment(db, protocol.experiment_id)
         if experiment is not None and experiment.locked_at is not None:
@@ -645,6 +653,7 @@ async def create_protocol_run_endpoint(
     protocol_id: uuid.UUID, user: CurrentUser, db: DbSession, body: CreateProtocolRunRequest | None = None
 ) -> ProtocolRunResponse:
     protocol = await _get_owned_protocol(db, protocol_id, user)
+    await require_runnable(db, protocol_id)
     revision = await _require_published_revision(db, protocol)
     replicate_label = body.replicate_label if body else None
     row_index = body.row_index if body else None
@@ -695,6 +704,7 @@ async def create_test_run_endpoint(
 ) -> TestRunResponse:
     """Start the experiment's single current canvas Test Run."""
     protocol = await _get_owned_protocol(db, protocol_id, user)
+    await require_runnable(db, protocol_id)
     revision = await _require_published_revision(db, protocol)
     try:
         experiment = await get_experiment(db, protocol.experiment_id) if protocol.experiment_id else None
@@ -800,6 +810,7 @@ async def run_single_node_endpoint(
     running a node mid-pipeline against real upstream output needs a
     bounded/partial-run entrypoint this executor doesn't have yet."""
     protocol = await _get_owned_protocol(db, protocol_id, user)
+    await require_runnable(db, protocol_id)
     revision = await _require_published_revision(db, protocol)
     try:
         validate_single_node_runnable(revision.graph, node_id)
@@ -888,6 +899,7 @@ async def create_cell_runs_endpoint(
 ) -> CellRunBatchResponse:
     """Run pending replicates or retry explicitly selected failed row slots."""
     protocol = await _get_owned_protocol(db, protocol_id, user)
+    await require_runnable(db, protocol_id)
     revision = await _require_published_revision(db, protocol)
     # Keep the synchronous compatibility path small. Production-scale intent
     # belongs to the durable preview/confirmation API, including unplanned rows.

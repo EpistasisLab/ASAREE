@@ -7,7 +7,7 @@ Before changing datasets, factors, revisions, execution/results, or measurements
 
 ## Navigation and layout
 
-- Experiment tiles open `/experiments/{id}/protocol`. `/experiments/{id}` remains a legacy
+- Experiment tiles open `/experiments/{id}/protocol` (read-only when archived). `/experiments/{id}` remains a legacy
   redirect. Keep per-experiment views in the canvas panel or top bar; there is no static
   experiment detail page.
 - Keep configuration scores and statistical analysis distinct within Results. Integrate new

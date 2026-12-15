@@ -14,6 +14,12 @@ integration, also read [protocol instructions](../components/protocol/AGENTS.md)
   unavailable progress from zero progress. Fetch maintained summaries for the visible page;
   a progress filter needs summaries for the full matching set before pagination. Avoid
   fetching full run evidence to render list metadata.
+- Active and archived experiments live in separate tabs (`?view=archived`), never mixed in
+  one grid. Search, filters, and sorting carry across tabs; tab counts are unfiltered totals.
+  Call the reverse of Archive "Restore" in the UI.
+- Archived experiments open read-only. `ProtocolCanvasPage` renders them with the saved-version
+  views and never mounts the editable canvas or Design tab, which autosave. The API rejects
+  edits, publishing, and runs until restored, and refuses to archive while runs are active.
 - Summary strips must show real aggregates, such as scored progress; avoid repeating the
   list count or fields already shown on every tile.
 - Preserve design-type icons, the glowing top accent strip, relative dates with exact-date

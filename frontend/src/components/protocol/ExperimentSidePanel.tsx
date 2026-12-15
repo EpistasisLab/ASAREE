@@ -78,6 +78,7 @@ export function ExperimentSidePanel({
   selectedResultCellId,
   version,
   viewingHistory = false,
+  archived = false,
   onDraftBusyChange,
 }: {
   experiment: Experiment | undefined
@@ -94,6 +95,7 @@ export function ExperimentSidePanel({
   selectedResultCellId?: string | null
   version?: ProtocolRevision
   viewingHistory?: boolean
+  archived?: boolean
   onDraftBusyChange?: (busy: boolean) => void
 }) {
   const [width, setWidth] = useState(readStoredPanelWidth)
@@ -284,7 +286,8 @@ export function ExperimentSidePanel({
             </div>
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <div className={activeTab === 'design' && !viewingHistory ? '' : 'hidden'}>
+              {/* Not just hidden when archived: mounted, the editor keeps saving. */}
+              {!archived && <div className={activeTab === 'design' && !viewingHistory ? '' : 'hidden'}>
                 <DesignTab
                   experiment={draftExperiment ?? experiment}
                   protocolId={protocolId}
@@ -293,8 +296,8 @@ export function ExperimentSidePanel({
                   onDesignUpdatePendingChange={setHasPendingDesignUpdate}
                   onDraftBusyChange={onDraftBusyChange}
                 />
-              </div>
-              {viewingHistory && !version ? <p role="status" className="p-3 text-xs text-muted-foreground">The selected version is unavailable. Return to draft to continue.</p> : activeTab === 'design' && version ? <ExperimentVersionDesign version={version} /> : activeTab === 'runs' && version ? <ExperimentVersionRuns key={version.id} protocolId={protocol?.id} experimentId={experiment.id} version={version} onSelectResult={onResultSelection} /> : activeTab === 'runs' ? (
+              </div>}
+              {viewingHistory && !version ? <p role="status" className="p-3 text-xs text-muted-foreground">The selected version is unavailable. Return to draft to continue.</p> : activeTab === 'design' && version ? <ExperimentVersionDesign version={version} label={`Experiment version ${version.revision}`} /> : activeTab === 'design' && archived && protocol ? <ExperimentVersionDesign version={{ graph: protocol.graph, experiment_snapshot: draftExperiment ?? experiment }} label="Archived experiment" /> : activeTab === 'runs' && (version || archived) ? <ExperimentVersionRuns key={version?.id ?? 'archived'} protocolId={protocol?.id} experimentId={experiment.id} versionId={version?.id ?? protocol?.published_revision_id ?? undefined} onSelectResult={onResultSelection} /> : activeTab === 'runs' ? (
                 <RunsTab
                   experimentId={experiment.id}
                   designSpec={experiment.design_spec}

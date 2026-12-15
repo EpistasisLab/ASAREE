@@ -13,7 +13,7 @@ vi.mock('@/components/protocol/ProtocolCanvas', () => ({ ProtocolCanvas: () => {
   const [draft, setDraft] = useState('Unsaved draft')
   return <input aria-label="Draft canvas" value={draft} onChange={event => setDraft(event.target.value)} />
 } }))
-vi.mock('@/components/protocol/ExperimentVersionView', () => ({ ExperimentVersionCanvas: ({ version }: { version: ProtocolRevision }) => <p>Saved canvas {version.revision}</p> }))
+vi.mock('@/components/protocol/ExperimentVersionView', () => ({ ExperimentVersionCanvas: ({ label }: { label: string }) => <p>Saved canvas {label.replace('Version ', '')}</p> }))
 vi.mock('@/components/protocol/ResultsTab', () => ({ ResultsInspectorPanel: () => null }))
 vi.mock('@/components/protocol/ExperimentSidePanel', () => ({ ExperimentSidePanel: (props: { viewingHistory: boolean; version?: ProtocolRevision; draftExperiment: Experiment; resultsExperiment: Experiment }) => <div aria-label="Experiment panels"><p>{props.viewingHistory ? `Historical design: ${props.version?.experiment_snapshot?.hypothesis}` : `Draft design: ${props.draftExperiment?.hypothesis}`}</p><p>Results design: {props.resultsExperiment?.hypothesis}</p></div> }))
 afterEach(() => vi.restoreAllMocks())
@@ -94,4 +94,27 @@ it('switches canvas and design together and preserves local draft edits on retur
   fireEvent.change(screen.getByRole('textbox', { name: 'Version note (optional)' }), { target: { value: 'Reduce false positives' } })
   fireEvent.click(within(dialog).getByRole('button', { name: 'Publish experiment' }))
   await waitFor(() => expect(publish).toHaveBeenCalledWith('p', { name: 'Higher threshold', note: 'Reduce false positives' }))
+})
+
+it('opens an archived experiment read-only until it is restored', async () => {
+  const experiment = { id: 'e', name: 'Old study', design_spec: {}, design_type: 'factorial', archived_at: '2026-02-01T00:00:00Z' } as Experiment
+  const restored = { ...experiment, archived_at: null }
+  const protocol = { id: 'p', name: 'Protocol', experiment_id: 'e', graph: { nodes: [], edges: [] }, published_revision_id: null, published_revision: null, has_unpublished_changes: true } as unknown as Protocol
+  const get = vi.spyOn(experimentsApi, 'get').mockResolvedValue(experiment)
+  const update = vi.spyOn(experimentsApi, 'update').mockImplementation(async () => { get.mockResolvedValue(restored); return restored })
+  vi.spyOn(experimentsApi, 'getDesignImpact').mockResolvedValue({} as Awaited<ReturnType<typeof experimentsApi.getDesignImpact>>)
+  vi.spyOn(experimentsApi, 'getExecutionSummary').mockResolvedValue({ ready: false, metric_types: {}, metric_directions: {} } as never)
+  vi.spyOn(protocolsApi, 'list').mockResolvedValue([protocol])
+  vi.spyOn(protocolsApi, 'listRevisions').mockResolvedValue([])
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/experiments/e/protocol']}><Routes><Route path="/experiments/:experimentId/protocol" element={<ProtocolCanvasPage />} /></Routes></MemoryRouter></QueryClientProvider>)
+
+  expect(await screen.findByText('Saved canvas Archived experiment')).toBeInTheDocument()
+  expect(screen.getByText('This experiment is archived. Restore it to make changes or run it.')).toBeInTheDocument()
+  expect(screen.queryByRole('textbox', { name: 'Draft canvas' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Old study' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Publish experiment' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
+  expect(await screen.findByRole('textbox', { name: 'Draft canvas' })).toBeInTheDocument()
+  expect(update).toHaveBeenCalledWith('e', { archived_at: null })
 })

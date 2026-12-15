@@ -31,15 +31,6 @@ const CATALOG_ACCENT_KINDS: Record<string, string> = {
   [OKF_DOCUMENT_BROWSE]: 'okf_document',
 }
 
-// Every entry here earns its place: GET /api/mcp-servers already backs the
-// tool picker, GET /datasets already backs the dataset picker,
-// services.protocol_execution._run_gated_worker already implements the
-// critic gate's revision loop, and _resolve_model_config/_resolve_tool_config/
-// _resolve_dataset_configs/_resolve_script_configs already resolve an agent's
-// respective connectors. "memory" and the two pattern entries are the
-// exceptions -- each is real in the graph/validation sense (wiring one up is
-// accepted and does something visually) but has NO runtime effect yet,
-// documented on the node/inspector itself, not hidden from the catalog.
 // LLM/Architectural Pattern are each a family of node types (one per
 // provider/pattern -- see ModelNodeData/ReasonActPatternNodeData in
 // types/protocols.ts for why), not one generic entry with an internal
@@ -118,7 +109,7 @@ const NODE_CATALOG = [
     type: 'memory',
     category: 'knowledge',
     label: 'Memory',
-    description: 'Not yet functional -- declares intent for a future phase',
+    description: 'Maintains a rolling summary for connected Agents',
     icon: BrainCircuit,
   },
   {

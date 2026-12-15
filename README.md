@@ -72,7 +72,9 @@ Use a release tag when an exact, stable version matters. See
 [Contributing](CONTRIBUTING.md) for feature, release, and hotfix workflows.
 
 For a shared server with separate deployment slots, see
-[Hosted deployment with Docker Compose](HOSTED_DEPLOYMENT.md).
+[Hosted deployment with Docker Compose](HOSTED_DEPLOYMENT.md). If the server
+already runs `docker compose up -d --build`, follow the
+[existing installation migration](HOSTED_DEPLOYMENT.md#move-an-existing-compose-installation-to-hosted-mode).
 
 ## Get started
 
@@ -345,8 +347,10 @@ records. Interrupted preparations can leave unreferenced `.preparing` directorie
 or complete split directories without committed records. They are never listed
 as splits; retain them for inspection until reference-aware cleanup is available.
 
-Before upgrading an existing production deployment, back up both databases.
-Then check out the desired release tag and recreate the stack:
+For a hosted deployment, follow the
+[execution release upgrade](HOSTED_DEPLOYMENT.md#upgrade-the-execution-release).
+For a single-slot installation, back up both databases before upgrading. Then
+check out the desired release tag and recreate the stack:
 
 ```bash
 git fetch --tags

@@ -26,6 +26,7 @@ from asaree.models.persona import Persona
 from asaree.models.protocol import Protocol
 from asaree.services import managed_storage, package_conflicts, package_source
 from asaree.services.datasets import discard_registration_files
+from asaree.services.execution_releases import release_queue
 from asaree.services.package_reconstruction import Reconstruction, RegistrationBatchError, identity, registration_error
 from asaree.services.package_validation import Limits, PackageError, digest, inspect
 
@@ -364,6 +365,6 @@ async def relay_imports(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> None:
         for identifier in identifiers:
             try:
                 await pool.enqueue_job('execute_package_import', str(identifier),
-                                       _job_id=f'package-import:{identifier}', _queue_name='arq:results')
+                                       _job_id=f'package-import:{identifier}', _queue_name=release_queue("arq:results"))
             except Exception:
                 logger.exception('package_import_enqueue_failed', extra={'import_id': str(identifier)})

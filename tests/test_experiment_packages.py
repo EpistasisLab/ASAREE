@@ -375,7 +375,8 @@ async def test_api_requires_explicit_publication_and_allows_legacy_without_curre
 async def test_package_fails_when_historical_inputs_are_unavailable(tmp_path, monkeypatch):
     publication = SimpleNamespace(id=uuid.uuid4(), graph={"nodes": [], "edges": []}, experiment_snapshot=None,
                                   dataset_inputs=None, design_revision_id=None, revision=1,
-                                  published_at=datetime.now(UTC), name=None, note=None)
+                                  published_at=datetime.now(UTC), name=None, note=None,
+                                  execution_release=None, execution_manifest=None)
     job = SimpleNamespace(id=uuid.uuid4(), owner_id=uuid.uuid4(), experiment_id=uuid.uuid4(), protocol_id=uuid.uuid4(),
                           protocol_revision_id=publication.id, design_revision_id=None,
                           params={"selection": {}})
@@ -414,7 +415,8 @@ async def test_configuration_only_package_excludes_results_even_if_a_stale_job_r
 
     publication = SimpleNamespace(id=uuid.uuid4(), graph={'nodes': [], 'edges': []},
         experiment_snapshot={'design_spec': {'factors': []}}, dataset_inputs={'schema_version': 1, 'inputs': []},
-        design_revision_id=None, revision=1, published_at=datetime.now(UTC), name=None, note=None)
+        design_revision_id=None, revision=1, published_at=datetime.now(UTC), name=None, note=None,
+        execution_release="sha256:" + "a" * 64, execution_manifest={"software": {"asaree": "1.0"}})
     job = SimpleNamespace(id=uuid.uuid4(), owner_id=uuid.uuid4(), experiment_id=uuid.uuid4(), protocol_id=uuid.uuid4(),
         protocol_revision_id=publication.id, design_revision_id=None, params={'selection': {'include_results': True}})
     db = SimpleNamespace(scalar=AsyncMock(side_effect=[SimpleNamespace(), publication]))
@@ -432,6 +434,8 @@ async def test_configuration_only_package_excludes_results_even_if_a_stale_job_r
     contents = unpack(tmp_path)
     manifest = json.loads(contents['manifest.json'])
     assert manifest['results_included'] is False
+    assert manifest["publication"]["execution_release"] == publication.execution_release
+    assert manifest["publication"]["execution_manifest"] == publication.execution_manifest
     assert not any(name.startswith('results/') for name in contents)
     assert manifest['completeness']['unresolved_count'] == 0
     summary = inspect(tmp_path / 'package.zip', tmp_path / 'payload', Limits(), threading.Event())

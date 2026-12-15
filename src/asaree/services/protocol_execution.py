@@ -4950,6 +4950,7 @@ async def plan_cell_runs(
     prevalidated: bool = False,
     validate_design_impact: bool = True,
     indexed_source: IndexedRowSource | None = None,
+    confirmed_submission: bool = False,
 ) -> tuple[list[ProtocolRun], int]:
     """ "Run all cells": creates one pending :class:`ProtocolRun` per
     not-yet-completed replicate row under *experiment_id*, each carrying its
@@ -4976,6 +4977,8 @@ async def plan_cell_runs(
     # Serialize all production row planning against publication and design
     # regeneration. Keep this global lock order in retry paths too.
     row_mode_requested = resolve_dataset_row_plan(graph) is not None
+    publication = await db.get(ProtocolRevision, protocol_revision_id) if protocol_revision_id else None
+    pinned_design_id = publication.design_revision_id if confirmed_submission and publication else None
     if row_indices is not None and (
         not row_mode_requested
         or retry_row_result_ids is not None
@@ -5017,7 +5020,8 @@ async def plan_cell_runs(
                 select(ExperimentDesignRevision)
                 .where(
                     ExperimentDesignRevision.experiment_id == experiment_id,
-                    ExperimentDesignRevision.superseded_at.is_(None),
+                    ExperimentDesignRevision.id == pinned_design_id
+                    if pinned_design_id else ExperimentDesignRevision.superseded_at.is_(None),
                 )
                 .with_for_update()
                 .execution_options(populate_existing=True)
@@ -5029,7 +5033,6 @@ async def plan_cell_runs(
         raise ProtocolValidationError("This protocol has no linked experiment to run replicates for.")
     # Strategy first, so its own message wins over a pipeline requirement that
     # may not apply to this canvas at all -- see is_conversation_strategy.
-    publication = await db.get(ProtocolRevision, protocol_revision_id) if protocol_revision_id else None
     from asaree.services.experiment_versions import version_design_spec, version_measurement_plan
 
     design_spec = version_design_spec(publication, experiment.design_spec)
@@ -5041,7 +5044,7 @@ async def plan_cell_runs(
         else None
     )
     measurement_plan = version_measurement_plan(publication, measurement_plan)
-    if publication is not None and publication.experiment_snapshot is not None:
+    if not confirmed_submission and publication is not None and publication.experiment_snapshot is not None:
         from asaree.services.design_revisions import get_current_revision
 
         generated = await get_current_revision(db, experiment_id)
@@ -5095,7 +5098,7 @@ async def plan_cell_runs(
     if (
         revision is not None
         and resolve_dataset_row_plan(revision.graph, design_spec) is not None
-        and (protocol is None or protocol.published_revision_id != revision.id)
+        and (protocol is None or (not confirmed_submission and protocol.published_revision_id != revision.id))
     ):
         raise ProtocolValidationError("revision_changed")
     if (
@@ -5104,7 +5107,7 @@ async def plan_cell_runs(
         and revision.protocol_id == protocol_id
         and protocol.owner_id == owner_id
         and protocol.experiment_id == experiment_id
-        and protocol.published_revision_id == revision.id
+        and (confirmed_submission or protocol.published_revision_id == revision.id)
         and revision.graph == graph
     ):
         try:
@@ -5116,7 +5119,9 @@ async def plan_cell_runs(
             if retry_row_result_ids is not None:
                 if current_design is None:
                     raise ProtocolValidationError("invalid_retry_target")
-                parents = await list_replicates(db, experiment_id=experiment_id, replicate_ids=replicate_ids)
+                parents = await list_replicates(
+                    db, experiment_id=experiment_id, replicate_ids=replicate_ids, revision_id=pinned_design_id,
+                )
                 parents_by_id = {parent.id: parent for parent in parents}
                 retry_targets = []
                 for target_id in retry_row_result_ids:
@@ -5235,6 +5240,7 @@ async def plan_cell_runs(
                             "design_revision_id": current_design.id,
                             "protocol_revision_id": revision.id,
                             "dataset_row": view,
+                            "confirmed_submission": confirmed_submission,
                         },
                     )
                     if run is None:
@@ -5243,7 +5249,9 @@ async def plan_cell_runs(
                 retry_order = {slot_id: index for index, slot_id in enumerate(retry_row_result_ids)}
                 created_retries.sort(key=lambda run: retry_order[run.row_result_id])
                 return created_retries, 0
-            parents = await list_replicates(db, experiment_id=experiment_id, replicate_ids=replicate_ids)
+            parents = await list_replicates(
+                db, experiment_id=experiment_id, replicate_ids=replicate_ids, revision_id=pinned_design_id,
+            )
             if current_design is None or any(parent.design_revision_id != current_design.id for parent in parents):
                 raise ProtocolValidationError("design_changed")
             labels = {parent.replicate_label for parent in parents}
@@ -5300,6 +5308,7 @@ async def plan_cell_runs(
                             replicate_result_id=uuid.UUID(candidate["replicate_result_id"]),
                             dataset_id=registration.id, raw_sha256=source.raw_sha256,
                             row_index=candidate["dataset_row"]["row_index"],
+                            confirmed_submission=confirmed_submission,
                         )
                         expected = row_result.run_id if candidate["replicate_label"] in requested_reruns else None
                         claims.append((row_result.id, candidate, view, expected))
@@ -5315,6 +5324,7 @@ async def plan_cell_runs(
                                 "replicate_result_id": uuid.UUID(candidate["replicate_result_id"]),
                                 "design_revision_id": uuid.UUID(candidate["design_revision_id"]),
                                 "protocol_revision_id": revision.id, "dataset_row": view,
+                                "confirmed_submission": confirmed_submission,
                             },
                         )
                         if run is None:
@@ -5329,9 +5339,9 @@ async def plan_cell_runs(
     elif resolve_dataset_row_plan(revision.graph if revision is not None else graph, design_spec) is not None:
         raise ProtocolValidationError("Published protocol revision does not match the requested protocol and graph.")
 
-    # Current design only -- list_replicates scopes to the experiment's current
-    # revision, so a superseded design's replicates are neither counted nor run.
-    replicates = await list_replicates(db, experiment_id=experiment_id, replicate_ids=replicate_ids)
+    replicates = await list_replicates(
+        db, experiment_id=experiment_id, replicate_ids=replicate_ids, revision_id=pinned_design_id,
+    )
     labels = {replicate.replicate_label for replicate in replicates}
     requested_labels = labels if replicate_labels is None else replicate_labels
     unknown_requested = requested_labels - labels
@@ -5342,12 +5352,22 @@ async def plan_cell_runs(
     unknown = requested_reruns - requested_labels
     if unknown:
         raise ProtocolValidationError(f"Unknown replicate label(s): {', '.join(sorted(unknown))}.")
-    run_ids = {replicate.run_id for replicate in replicates if replicate.run_id is not None}
-    runs_by_id: dict[uuid.UUID, ProtocolRun] = {}
-    if run_ids:
-        runs_by_id = {
-            run.id: run for run in (await db.execute(select(ProtocolRun).where(ProtocolRun.id.in_(run_ids)))).scalars()
-        }
+    if confirmed_submission:
+        attempts = await db.scalars(
+            select(ProtocolRun)
+            .where(ProtocolRun.protocol_revision_id == protocol_revision_id,
+                   ProtocolRun.replicate_result_id.in_([replicate.id for replicate in replicates]))
+            .distinct(ProtocolRun.replicate_result_id)
+            .order_by(ProtocolRun.replicate_result_id, ProtocolRun.created_at.desc(), ProtocolRun.id.desc())
+        )
+        latest = {run.replicate_result_id: run for run in attempts}
+    else:
+        run_ids = {replicate.run_id for replicate in replicates if replicate.run_id is not None}
+        by_id = {}
+        if run_ids:
+            attempts = (await db.execute(select(ProtocolRun).where(ProtocolRun.id.in_(run_ids)))).scalars()
+            by_id = {run.id: run for run in attempts}
+        latest = {replicate.id: by_id[replicate.run_id] for replicate in replicates if replicate.run_id in by_id}
     published_revision = await get_revision(db, protocol_revision_id) if protocol_revision_id is not None else None
 
     # Keep the definition of obsolete in step with list_experiment_trials:
@@ -5361,17 +5381,15 @@ async def plan_cell_runs(
             return run.protocol_revision_id != protocol_revision_id
         return published_revision is not None and run.created_at < published_revision.published_at
 
-    obsolete_run_ids = {run.id for run in runs_by_id.values() if is_obsolete(run)}
-    completed_run_ids = {
-        run.id
-        for run in runs_by_id.values()
-        if run.status in RERUN_ON_REQUEST_STATUSES and run.id not in obsolete_run_ids
-    }
     completed_labels = {
         replicate.replicate_label
         for replicate in replicates
-        if (replicate.metric_values and replicate.run_id not in obsolete_run_ids)
-        or replicate.run_id in completed_run_ids
+        if (
+            (run := latest.get(replicate.id)) is not None
+            and not is_obsolete(run)
+            and (run.status in RERUN_ON_REQUEST_STATUSES
+                 or (not confirmed_submission and replicate.metric_values))
+        ) or (not confirmed_submission and run is None and replicate.metric_values)
     }
     not_completed = requested_reruns - completed_labels
     if not_completed:
@@ -5402,6 +5420,7 @@ async def plan_cell_runs(
             replicate_result_id=replicate.id,
             design_revision_id=replicate.design_revision_id,
             protocol_revision_id=protocol_revision_id,
+            confirmed_submission=confirmed_submission,
         )
         for replicate in pending
     ]

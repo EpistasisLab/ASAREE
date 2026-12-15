@@ -170,6 +170,7 @@ async def ensure_row_result(
     dataset_id: uuid.UUID,
     raw_sha256: str,
     row_index: int,
+    confirmed_submission: bool = False,
 ) -> FactorialRowResult:
     def invalid() -> ValueError:
         return ValueError("invalid_row_scope")
@@ -187,7 +188,6 @@ async def ensure_row_result(
     ):
         raise invalid()
 
-    current = await get_current_revision(db, experiment_id)
     parent = await db.scalar(
         select(FactorialReplicateResult.id)
         .join(FactorialCell, FactorialReplicateResult.cell_id == FactorialCell.id)
@@ -197,23 +197,29 @@ async def ensure_row_result(
             FactorialCell.design_revision_id == design_revision_id,
         )
     )
-    published = await db.scalar(
+    pinned = (
         select(ProtocolRevision.id)
         .join(Protocol, ProtocolRevision.protocol_id == Protocol.id)
         .where(
             ProtocolRevision.id == protocol_revision_id,
             Protocol.experiment_id == experiment_id,
-            Protocol.published_revision_id == protocol_revision_id,
         )
     )
+    if confirmed_submission:
+        pinned = pinned.where(ProtocolRevision.design_revision_id == design_revision_id)
+        design_matches = True
+    else:
+        pinned = pinned.where(Protocol.published_revision_id == protocol_revision_id)
+        current = await get_current_revision(db, experiment_id)
+        design_matches = current is not None and current.id == design_revision_id
+    published = await db.scalar(pinned)
     owned_dataset = await db.scalar(
         select(RegisteredDataset.id)
         .join(ResearchExperiment, ResearchExperiment.id == experiment_id)
         .where(RegisteredDataset.id == dataset_id, RegisteredDataset.owner_id == ResearchExperiment.owner_id)
     )
     if (
-        current is None
-        or current.id != design_revision_id
+        not design_matches
         or parent is None
         or published is None
         or owned_dataset is None

@@ -1622,6 +1622,41 @@ async def test_batch_preview_seals_attempts_and_skips_changed_slots(results_db, 
     planner.assert_awaited_once()  # Confirmation did not re-bill the changed attempt.
 
 
+async def test_confirmed_batch_prepares_remaining_attempts_after_republication(results_db):
+    db, selected, cell, user = results_db
+    original = await db.get(ProtocolRevision, selected.protocol_revision_id)
+    original.execution_release = "sha256:" + "a" * 64
+    parent = FactorialReplicateResult(cell_id=cell.id, replicate_number=1, replicate_label="parent")
+    db.add(parent)
+    await db.flush()
+    plan = await result_jobs.create_job(db, selected, user.id, kind="plan", request_key="confirmed", params={})
+    plan.status = "queued"
+    plan.progress = {"validated": True}
+    member = ResultJobMember(job_id=plan.id, replicate_id=parent.id, row_index=-1)
+    db.add(member)
+    replacement = ProtocolRevision(
+        protocol_id=original.protocol_id,
+        revision=original.revision + 1,
+        graph=original.graph,
+        design_revision_id=selected.design_revision_id,
+        execution_release="sha256:" + "b" * 64,
+        published_at=datetime.now(UTC),
+    )
+    db.add(replacement)
+    await db.flush()
+    protocol = await db.get(Protocol, original.protocol_id)
+    protocol.published_revision_id = replacement.id
+    await db.flush()
+
+    await result_jobs.plan_step(db, plan, selected)
+    await db.flush()
+
+    attempt = await db.get(ProtocolRun, member.run_id)
+    assert attempt.protocol_revision_id == original.id
+    assert attempt.status == "pending"
+    assert parent.run_id is None  # The historical attempt leaves the current projection alone.
+
+
 @pytest.mark.skipif(os.environ.get("ASAREE_RESULTS_RUN_SCALE") != "1", reason="Opt-in live PostgreSQL scale acceptance")
 @pytest.mark.parametrize("count", [15786, 100000, 1000000])
 async def test_scale_pages_and_cached_summary_stay_bounded(results_db, count):

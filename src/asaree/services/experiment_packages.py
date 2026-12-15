@@ -878,6 +878,8 @@ async def execute_package(db: AsyncSession, job: ResultJob, temporary: Path, des
                 "experiment_id": str(job.experiment_id), "protocol_id": str(job.protocol_id),
                 "source_owner_id": str(job.owner_id),
                 "publication": {"id": str(publication.id), "version": publication.revision,
+                                "execution_release": publication.execution_release,
+                                "execution_manifest": publication.execution_manifest,
                                 "published_at": publication.published_at, "name": publication.name,
                                 "note": publication.note,
                                 "annotations_provenance": "captured_at_download"},

@@ -100,6 +100,7 @@ async def create_protocol_run(
     dataset_row: dict[str, Any] | None = None,
     snapshot_only_row: bool = False,
     is_test_run: bool = False,
+    confirmed_submission: bool = False,
 ) -> ProtocolRun:
     """``replicate_label``/``factor_values``/``design_revision_id`` are set together
     only for a run created by "run all cells"
@@ -138,6 +139,7 @@ async def create_protocol_run(
             design_revision_id=design_revision_id,
             protocol_revision_id=protocol_revision_id,
             dataset_row=dataset_row,
+            confirmed_submission=confirmed_submission,
         )
     measurement_plan_snapshot: dict[str, Any] | None = None
     reference_values: dict[str, Any] = {}
@@ -237,7 +239,9 @@ async def create_protocol_run(
         await db.flush()
         await db.refresh(run)
         return run
-    if replicate_result_id is not None:
+    if replicate_result_id is not None and (
+        not confirmed_submission or (protocol is not None and protocol.published_revision_id == protocol_revision_id)
+    ):
         # A planned run is a new attempt for this stable replicate slot. Its
         # result projection must immediately become "latest attempt only" --
         # no old score/output may survive a pending, failed, or cancelled
@@ -312,6 +316,7 @@ async def _validate_row_attempt(
     design_revision_id: uuid.UUID,
     protocol_revision_id: uuid.UUID,
     dataset_row: dict[str, Any],
+    confirmed_submission: bool = False,
 ) -> tuple[FactorialRowResult, FactorialReplicateResult, FactorialCell]:
     statement = (
         select(FactorialRowResult, FactorialReplicateResult, FactorialCell)
@@ -323,14 +328,17 @@ async def _validate_row_attempt(
     if result is None:
         raise ValueError("invalid_row_scope")
     slot, parent, cell = result
-    current = await get_current_revision(db, cell.experiment_id)
     revision = await db.get(ProtocolRevision, protocol_revision_id)
+    if confirmed_submission:
+        design_matches = revision is not None and revision.design_revision_id == design_revision_id
+    else:
+        current = await get_current_revision(db, cell.experiment_id)
+        design_matches = current is not None and current.id == design_revision_id
     protocol = await db.get(Protocol, protocol_id)
     experiment = await db.get(ResearchExperiment, cell.experiment_id)
     if (
         cell.design_revision_id != design_revision_id
-        or current is None
-        or current.id != design_revision_id
+        or not design_matches
         or parent.id != replicate_result_id
         or parent.replicate_label != replicate_label
         or dict(cell.factor_values or {}) != dict(factor_values or {})
@@ -361,8 +369,8 @@ async def create_test_run(
 ) -> ProtocolRun:
     """Create the experiment's next canvas validation attempt.
 
-    The pointer changes before the obsolete row is removed, so a replacement
-    can never leave the experiment with no current Test Run.
+    The pointer moves to the new attempt. A previous attempt still in progress
+    keeps its record so its worker can finish and the deployment can track it.
     """
     protocol = await db.get(Protocol, protocol_id)
     if protocol is None or protocol.experiment_id is None:
@@ -390,7 +398,7 @@ async def create_test_run(
     await db.flush()
     if previous_id is not None and previous_id != run.id:
         previous = await db.get(ProtocolRun, previous_id)
-        if previous is not None and previous.is_test_run:
+        if previous is not None and previous.is_test_run and previous.status in TERMINAL_PROTOCOL_RUN_STATUSES:
             await db.delete(previous)
     await db.flush()
     return run

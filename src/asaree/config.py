@@ -32,6 +32,10 @@ class AsareeSettings(CoreSettings):
     # `database_url`, which this same instance also carries and which
     # Motoro reads for its own schema.
     product_database_url: str = "postgresql+asyncpg://agentic:agentic@localhost:5453/asaree"
+    # Set to the immutable backend image digest in each hosted deployment slot.
+    # Local installs use the installed ASAREE version and their existing queues.
+    execution_release: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
+    execution_image: str | None = None
 
     # Minimal auth. A real secret is required outside development — no
     # fallback silently accepted in production, see get_settings(). Also the

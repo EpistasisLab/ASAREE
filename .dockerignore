@@ -5,6 +5,7 @@ __pycache__/
 **/__pycache__/
 *.pyc
 .env
+**/.env
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/

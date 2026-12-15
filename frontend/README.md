@@ -5,17 +5,17 @@ shadcn-style primitives over [Base UI](https://base-ui.com/) (`src/components/ui
 The visual language is deliberate and documented in the repo root's
 [`AGENTS.md`](../AGENTS.md) — read that before adding a page or component.
 
-## How it runs: dev server only, no build step
+## Local development
 
-This is served by the **Vite dev server in every environment there currently
-is**, including under Docker. There is no production build in the deployment
-path, and nothing anywhere reads a `dist/` directory.
+The ordinary Compose stack serves the frontend through the Vite dev server.
+The optional [hosted deployment](../HOSTED_DEPLOYMENT.md) builds static assets
+and serves them with Nginx.
 
 `docker compose up` (from the repo root — see the root [`README.md`](../README.md))
 starts the `asaree-frontend` service on <http://localhost:5173>:
 
 - [`Dockerfile`](Dockerfile) installs `node_modules` at image-build time and its
-  `CMD` is `npm run dev -- --host 0.0.0.0`. That's the whole image.
+  default target runs `npm run dev -- --host 0.0.0.0`.
 - [`compose.yml`](../compose.yml)'s `asaree-frontend` bind-mounts `./frontend`
   to `/app`, so the container compiles your working tree directly and HMR picks
   up host-side edits live. An anonymous volume on `/app/node_modules` keeps the
@@ -34,11 +34,8 @@ The backend does not serve the frontend: the app image copies only `src/` and
 
 ### `npm run build` and `dist/`
 
-You almost certainly don't want `npm run build`. It's the stock Vite script and
-nothing consumes its output — running it just leaves a stray, gitignored
-`dist/` in your checkout that looks like it might be what the browser is
-loading. It isn't, and once it goes stale it is an actively misleading thing to
-debug against. If you find a `dist/` here, delete it.
+The hosted image builds and copies `dist/` into Nginx. The dev server reads
+the working tree directly.
 
 The genuinely useful half of that script is the type-check in front of it, which
 is worth running on its own before you commit (the dev server transpiles

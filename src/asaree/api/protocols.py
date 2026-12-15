@@ -26,6 +26,7 @@ from asaree.models.protocol_run import ProtocolRun
 from asaree.services.dataset_factors import test_dataset_factor_values
 from asaree.services.dataset_row_csv import DatasetRowCsvError, project_row
 from asaree.services.dataset_row_inputs import DatasetRowInputError, resolve_dataset_row_plan
+from asaree.services.execution_releases import ExecutionReleaseClosedError, accept_submission, release_is_closed
 from asaree.services.experiment_measurements import (
     blocking_measurement_plan_issues,
     validate_experiment_measurement_plan,
@@ -78,7 +79,7 @@ from asaree.services.skill_factors import test_skill_factor_values
 from asaree.services.sub_agent_factors import test_sub_agent_factor_values
 from asaree.services.test_run_results import FreshnessReason, project_test_run_result
 from asaree.services.tool_factors import test_tool_factor_values
-from asaree.worker.enqueue import enqueue_protocol_run
+from asaree.worker.enqueue import enqueue_submitted_protocol_run as enqueue_protocol_run
 
 router = APIRouter(prefix="/protocols", tags=["protocols"])
 
@@ -110,6 +111,8 @@ class ProtocolResponse(BaseModel):
     graph: dict[str, Any]
     published_revision_id: uuid.UUID | None
     published_revision: int | None
+    execution_release: str | None = None
+    execution_release_closed: bool = False
     has_unpublished_changes: bool
     created_at: datetime
     updated_at: datetime
@@ -295,6 +298,7 @@ class ProtocolRevisionResponse(BaseModel):
     published_at: datetime
     experiment_snapshot: dict[str, Any] | None = None
     design_revision_id: uuid.UUID | None = None
+    execution_release: str | None = None
 
 
 class CreateProtocolRunRequest(BaseModel):
@@ -413,6 +417,8 @@ async def _protocol_response(db: DbSession, protocol: Any) -> ProtocolResponse:
         graph=normalize_protocol_graph(protocol.graph),
         published_revision_id=published.id if published else None,
         published_revision=published.revision if published else None,
+        execution_release=published.execution_release if published else None,
+        execution_release_closed=bool(published and release_is_closed(published.execution_release)),
         has_unpublished_changes=not (
             is_draft_published(protocol, published) and await publication_matches_experiment(db, protocol, published)
         ),
@@ -425,6 +431,10 @@ async def _require_published_revision(db: DbSession, protocol: Any) -> Any:
     revision = await get_published_revision(db, protocol)
     if revision is None:
         raise HTTPException(status_code=409, detail="Publish this protocol before running it.")
+    try:
+        await accept_submission(db, revision.execution_release)
+    except ExecutionReleaseClosedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return revision
 
 
@@ -537,7 +547,9 @@ async def publish_protocol_endpoint(
         and await publication_matches_experiment(db, protocol, published)
     ):
         try:
-            await publish_protocol(db, protocol, owner_id=user.id)
+            await publish_protocol(db, protocol, owner_id=user.id, **(body.model_dump() if body else {}))
+        except ExecutionReleaseClosedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return await _protocol_response(db, protocol)
@@ -550,6 +562,8 @@ async def publish_protocol_endpoint(
             )
     try:
         await publish_protocol(db, protocol, owner_id=user.id, **(body.model_dump() if body else {}))
+    except ExecutionReleaseClosedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return await _protocol_response(db, protocol)

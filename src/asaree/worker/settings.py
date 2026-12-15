@@ -30,6 +30,7 @@ from asaree.config import get_settings
 from asaree.models.database import dispose_engine
 from asaree.redis_client import dispose_redis
 from asaree.services.credential_resolver import resolve as resolve_credentials
+from asaree.services.execution_releases import release_queue
 from asaree.services.system_mcp_servers import ensure_system_servers, refresh_system_server_capabilities
 from asaree.worker.stats_task import check_stale_stats, execute_stats_task
 from asaree.worker.tasks import (
@@ -69,6 +70,8 @@ class WorkerSettings:
     ]
     cron_jobs = [cron(check_stale_runs, second={0, 30}), cron(check_stale_stats, second=15)]
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
+    queue_name = release_queue()
+    health_check_interval = 5
     on_startup = on_startup
     on_shutdown = on_shutdown
     job_timeout = get_settings().worker_job_timeout_seconds * 2

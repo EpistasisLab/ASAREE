@@ -162,16 +162,17 @@ function ProtocolPublicationControl({ protocol, experimentId, draftBusy }: { pro
   return (
     <>
       <div className="flex items-center gap-2">
-        <span className="font-mono text-xs text-muted-foreground" title="Production runs use the published experiment’s canvas and design settings together.">
+        <span className="font-mono text-xs text-muted-foreground" title={protocol.execution_release ?? undefined}>
           {status}
         </span>
+        {protocol.execution_release_closed && <span className="text-xs text-muted-foreground">Execution release closed</span>}
         {error && <span className="max-w-56 truncate text-xs text-destructive" title={error}>{error}</span>}
-        {(protocol.has_unpublished_changes || draftBusy) && (
+        {(protocol.has_unpublished_changes || protocol.execution_release_closed || draftBusy) && (
           <Button
             size="sm"
             variant="outline"
             disabled={draftBusy || publishMutation.isPending}
-            title={draftBusy ? 'Save or generate the pending Design changes before publishing.' : 'Publish the saved canvas and Design together. An unchanged experiment keeps its existing version.'}
+            title={draftBusy ? 'Save or generate the pending Design changes before publishing.' : 'Publish the saved experiment on the current execution release.'}
             onClick={requestPublish}
           >
             {publishMutation.isPending ? 'Publishing…' : 'Publish experiment'}
@@ -190,7 +191,7 @@ function ProtocolPublicationControl({ protocol, experimentId, draftBusy }: { pro
           {affectedReplicateCount > 0 && <p className="text-xs text-muted-foreground">{affectedReplicateCount} existing executions will remain under the earlier version.</p>}
           <label className="space-y-1 text-sm">Version name (optional)<Input maxLength={120} placeholder="Higher critic threshold" value={versionName} onChange={event => setVersionName(event.target.value)} /></label>
           <label className="space-y-1 text-sm">Version note (optional)<Textarea maxLength={4000} placeholder="What changed, and why?" value={versionNote} onChange={event => setVersionNote(event.target.value)} /></label>
-          {!protocol.has_unpublished_changes && <p className="text-xs text-muted-foreground">An unchanged experiment keeps its version and existing name and note. Edit those in version history.</p>}
+          {protocol.execution_release_closed && <p className="text-xs text-muted-foreground">This publication lets you submit work on the current execution release.</p>}
           {publishMutation.isError && <p role="alert" className="text-xs text-destructive">{error || 'Could not publish the experiment. Try again.'}</p>}
           <DialogFooter>
             <Button variant="outline" disabled={publishMutation.isPending} onClick={() => setConfirmOpen(false)}>Cancel</Button>

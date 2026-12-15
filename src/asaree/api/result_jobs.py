@@ -16,6 +16,12 @@ from asaree.models.protocol import Protocol
 from asaree.models.protocol_revision import ProtocolRevision
 from asaree.models.result_job import ResultJob
 from asaree.services import result_exports, result_jobs
+from asaree.services.execution_releases import (
+    ExecutionReleaseClosedError,
+    accept_submission,
+    accepting_release,
+    release_is_closed,
+)
 from asaree.services.experiments import get_experiment
 
 router = APIRouter(prefix="/experiments/{experiment_id}/execution-results/jobs", tags=["execution-results"])
@@ -103,6 +109,14 @@ async def create(
                         design_spec=(publication.experiment_snapshot or {}).get("design_spec"), versioned=True)
     if command.include_results and not package:
         raise HTTPException(status_code=422, detail="include_results requires an experiment package.")
+    if command.kind == "plan":
+        publication = (
+            await db.get(ProtocolRevision, scope.protocol_revision_id) if scope.protocol_revision_id else None
+        )
+        try:
+            await accept_submission(db, publication.execution_release if publication else None)
+        except ExecutionReleaseClosedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
     if command.row_indices is not None and (
         scope.unit != "row"
         or command.replicate_ids is None
@@ -135,15 +149,36 @@ async def get(experiment_id: uuid.UUID, job_id: uuid.UUID, user: CurrentUser, db
 @router.post("/{job_id}/confirm", status_code=202)
 async def confirm(experiment_id: uuid.UUID, job_id: uuid.UUID, user: CurrentUser, db: DbSession) -> dict[str, Any]:
     await db.execute(text("SET LOCAL statement_timeout = '5s'"))
+    owned = await owned_job(db, experiment_id, job_id, user.id)
+    release_error = None
+    try:
+        await accepting_release(db)
+    except ExecutionReleaseClosedError as exc:
+        release_error = exc
+    current_revision_id = await db.scalar(
+        select(Protocol.published_revision_id).where(Protocol.id == owned.protocol_id).with_for_update(key_share=True)
+    )
     await db.execute(
         select(ResultJob.id)
         .where(ResultJob.id == job_id, ResultJob.owner_id == user.id, ResultJob.experiment_id == experiment_id)
         .with_for_update()
     )
-    job = await owned_job(db, experiment_id, job_id, user.id)
+    job = await db.get(ResultJob, job_id, populate_existing=True)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Result job not found.")
     if job.kind != "plan" or job.status not in ("awaiting_confirmation", "queued", "completed"):
         raise HTTPException(status_code=409, detail="Batch preview is not ready for confirmation.")
     if job.status == "awaiting_confirmation":
+        if release_error is not None:
+            raise HTTPException(status_code=409, detail=str(release_error)) from release_error
+        publication = await db.get(ProtocolRevision, job.protocol_revision_id) if job.protocol_revision_id else None
+        if release_is_closed(publication.execution_release if publication else None):
+            raise HTTPException(
+                status_code=409,
+                detail="This experiment version's execution release is closed. Publish a new version to submit work.",
+            )
+        if current_revision_id != job.protocol_revision_id:
+            raise HTTPException(status_code=409, detail="Publication changed. Prepare a new batch.")
         job.status = "queued"
     return await _committed(db, job)
 

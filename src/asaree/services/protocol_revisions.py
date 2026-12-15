@@ -20,6 +20,7 @@ from asaree.services.dataset_row_csv import DatasetRowCsvError
 from asaree.services.dataset_row_inputs import DatasetRowInputError, resolve_dataset_row_plan
 from asaree.services.datasets import get_dataset_by_name
 from asaree.services.design_revisions import get_current_revision
+from asaree.services.execution_releases import accepting_release, publication_execution_manifest
 from asaree.services.experiment_versions import experiment_settings, publication_matches_experiment
 from asaree.services.indexed_row_source import read_indexed_row_source
 from asaree.services.protocol_graph_schema import (
@@ -48,6 +49,7 @@ async def publish_protocol(
     """Freeze canvas, experiment settings, and generated design as one version."""
     from asaree.services.package_reconstruction import require_configured
 
+    release = await accepting_release(db)
     protocol = (
         await db.execute(
             select(Protocol)
@@ -160,11 +162,11 @@ async def publish_protocol(
         and await publication_matches_experiment(db, protocol, published)
         and published.dataset_inputs == dataset_inputs
     )
-    if published is not None and unchanged:
+    if published is not None and unchanged and published.execution_release == release:
         if skill_projection(published.graph):
             await validate_references(db, protocol.owner_id, publication_id=published.id)
         return published
-    if experiment is not None and experiment.locked_at is not None:
+    if experiment is not None and experiment.locked_at is not None and not unchanged:
         raise ValueError("Experiment is locked. Unlock it before publishing a changed experiment.")
     validate_full_tool_result_factors(draft_graph, experiment.design_spec if experiment is not None else None)
     if experiment is not None:
@@ -207,6 +209,8 @@ async def publish_protocol(
         ),
         experiment_snapshot=experiment_settings(experiment) if experiment is not None else None,
         dataset_inputs=dataset_inputs,
+        execution_release=release,
+        execution_manifest=await publication_execution_manifest(db, release),
         design_revision_id=design.id if design is not None else None,
         published_at=datetime.now(UTC),
     )

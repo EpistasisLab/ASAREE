@@ -13,6 +13,7 @@ from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
 
 from asaree.config import get_settings
+from asaree.services.execution_releases import release_queue
 
 _pool: ArqRedis | None = None
 
@@ -33,14 +34,24 @@ async def enqueue_run(run_id: uuid.UUID) -> None:
     double-execute it.
     """
     pool = await _get_pool()
-    await pool.enqueue_job("execute_run_task", str(run_id), _job_id=f"run:{run_id}")
+    await pool.enqueue_job("execute_run_task", str(run_id), _job_id=f"run:{run_id}", _queue_name=release_queue())
 
 
 async def enqueue_protocol_run(protocol_run_id: uuid.UUID) -> None:
     """Same idempotent-enqueue pattern as :func:`enqueue_run`, for
     asaree.worker.tasks.execute_protocol_run_task."""
     pool = await _get_pool()
-    await pool.enqueue_job("execute_protocol_run_task", str(protocol_run_id), _job_id=f"protocol-run:{protocol_run_id}")
+    await pool.enqueue_job(
+        "execute_protocol_run_task", str(protocol_run_id),
+        _job_id=f"protocol-run:{protocol_run_id}", _queue_name=release_queue(),
+    )
+
+
+async def enqueue_submitted_protocol_run(protocol_run_id: uuid.UUID) -> None:
+    # Hosted delivery reads committed attempt records. Sending directly from
+    # the request could let a worker claim a run before its transaction commits.
+    if get_settings().execution_release is None:
+        await enqueue_protocol_run(protocol_run_id)
 
 
 async def dispose_pool() -> None:

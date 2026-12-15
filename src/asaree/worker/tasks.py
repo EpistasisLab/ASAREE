@@ -34,6 +34,7 @@ import asaree.models.protocol_revision  # noqa: F401 -- ProtocolRun.protocol_rev
 import asaree.models.user  # noqa: F401 -- registers users for Protocol/ProtocolRun's owner_id FK
 from asaree.config import get_settings
 from asaree.models.database import get_session
+from asaree.models.protocol_revision import ProtocolRevision
 from asaree.services.protocol_execution import run_protocol
 from asaree.services.protocol_runs import fail_protocol_run, get_protocol_run, list_stale_protocol_runs
 from asaree.services.run_tools import gather_run_tools
@@ -224,6 +225,14 @@ async def check_stale_runs(ctx: dict[str, Any]) -> None:
             pending_cutoff=now - timedelta(seconds=pending_threshold_s),
         )
         for protocol_run in stale_protocol_runs:
+            if settings.execution_release and protocol_run.status == "pending" and protocol_run.protocol_revision_id:
+                publication = await db.get(ProtocolRevision, protocol_run.protocol_revision_id)
+                if publication and publication.execution_release and await ctx["redis"].zscore(
+                    f"arq:queue:{publication.execution_release}", f"protocol-run:{protocol_run.id}",
+                ) is not None:
+                    # A draining queue can hold a backlog beyond the pending
+                    # timeout. It is still valid accepted work.
+                    continue
             waited_s = threshold_s if protocol_run.status == "running" else pending_threshold_s
             await fail_protocol_run(
                 db,

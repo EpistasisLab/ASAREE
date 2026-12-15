@@ -39,6 +39,8 @@ class ProtocolRevision(Base, TimestampMixin):
     experiment_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     # Null is unknown legacy provenance, never today's current selections.
     dataset_inputs: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    execution_release: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    execution_manifest: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     design_revision_id: Mapped[uuid.UUID | None] = mapped_column(
         # Defer the check so deleting an experiment can cascade through both
         # its designs and publications in either order. Direct deletion of a

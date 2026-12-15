@@ -1,0 +1,49 @@
+name: asaree-state
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: motoro
+      POSTGRES_USER: ${ASAREE_POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${ASAREE_POSTGRES_PASSWORD:?}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    networks: [shared]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d motoro"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis:/data
+    networks: [shared]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  ingress:
+    profiles: [ingress]
+    image: caddy:2-alpine
+    network_mode: host
+    environment:
+      ASAREE_PUBLIC_HOST: ${ASAREE_PUBLIC_HOST:-localhost}
+    volumes:
+      - ${ASAREE_INGRESS_CONFIG_DIR:-./deploy}:/etc/caddy:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+networks:
+  shared:
+    name: asaree-hosted-state
+    internal: true
+volumes:
+  postgres:
+  redis:
+  caddy_data:
+  caddy_config:

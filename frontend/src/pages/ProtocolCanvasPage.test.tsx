@@ -58,9 +58,16 @@ it('switches canvas and design together and preserves local draft edits on retur
   expect(screen.getByText('Draft design: Current')).toBeInTheDocument()
   expect(screen.getByText('Results design: Published')).toBeInTheDocument()
   await act(async () => {
-    client.setQueryData(['protocols', 'for-experiment', 'e'], { ...protocol, has_unpublished_changes: false })
+    client.setQueryData(['protocols', 'for-experiment', 'e'], {
+      ...protocol, has_unpublished_changes: false, execution_release_closed: true,
+    })
   })
   await waitFor(() => expect(screen.getByText('Published v2')).toBeInTheDocument())
+  expect(screen.getByText('Execution release closed')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Publish experiment' }))
+  const releaseDialog = await screen.findByRole('dialog', { name: 'Publish a new experiment version?' })
+  expect(within(releaseDialog).getByText('This publication lets you submit work on the current execution release.')).toBeInTheDocument()
+  fireEvent.click(within(releaseDialog).getByRole('button', { name: 'Cancel' }))
 
   // The API order need not be newest first, and old selections remain reachable.
   await act(async () => {

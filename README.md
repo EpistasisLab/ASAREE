@@ -71,6 +71,9 @@ feature and fix PRs; select that base explicitly when opening a PR on GitHub.
 Use a release tag when an exact, stable version matters. See
 [Contributing](CONTRIBUTING.md) for feature, release, and hotfix workflows.
 
+For a shared server with separate deployment slots, see
+[Hosted deployment with Docker Compose](HOSTED_DEPLOYMENT.md).
+
 ## Get started
 
 You need **git** and **Docker with Compose v2** (`docker compose version`),

@@ -11,6 +11,8 @@ export interface Protocol {
   published_revision_id: string | null
   published_revision: number | null
   has_unpublished_changes: boolean
+  execution_release?: string | null
+  execution_release_closed?: boolean
   created_at: string
   updated_at: string
 }
@@ -267,6 +269,7 @@ export interface ProtocolRevision {
   result_count?: number
   graph: ProtocolGraph
   published_at: string
+  execution_release?: string | null
   experiment_snapshot?: {
     hypothesis: string | null
     design_type: string

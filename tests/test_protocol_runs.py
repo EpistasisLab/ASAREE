@@ -250,7 +250,7 @@ async def test_test_run_response_uses_node_names_from_the_tested_revision(monkey
 
 
 async def test_test_run_replaces_only_the_experiment_current_attempt(owner_id: uuid.UUID) -> None:
-    """A canvas validation attempt has no factorial projection or history."""
+    """A new Test Run becomes current while accepted work remains runnable."""
     async with get_session() as db:
         experiment = await create_experiment(db, name=f"test-run-{uuid.uuid4().hex}", owner_id=owner_id)
         protocol = await create_protocol(db, name="test-run-protocol", owner_id=owner_id, experiment_id=experiment.id)
@@ -268,7 +268,8 @@ async def test_test_run_replaces_only_the_experiment_current_attempt(owner_id: u
         experiment = await db.get(type(experiment), experiment.id)
         assert experiment is not None
         assert experiment.latest_test_run_id == second.id
-        assert await get_protocol_run(db, first_id) is None
+        previous = await get_protocol_run(db, first_id)
+        assert previous is not None and previous.status == "pending"
 
         await delete_protocol(db, protocol.id)
         await delete_experiment(db, experiment.id)
@@ -338,7 +339,8 @@ async def test_test_run_public_api_replaces_and_hides_it_from_other_users(
 
         second = await protocol_api.create_test_run_endpoint(protocol.id, owner, db)
         assert second.id != first.id
-        assert await get_protocol_run(db, first.id) is None
+        previous = await get_protocol_run(db, first.id)
+        assert previous is not None and previous.status == "pending"
 
         # Any terminal outcome remains the current, reopenable Test Run rather
         # than reviving an older successful validation attempt.

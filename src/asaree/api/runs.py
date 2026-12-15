@@ -27,7 +27,8 @@ from motoro.runner import create_run, get_agent, get_run, get_run_steps, list_ru
 from motoro.schemas.output import parse_envelope
 from pydantic import BaseModel
 
-from asaree.deps import CurrentUser
+from asaree.deps import CurrentUser, DbSession
+from asaree.services.execution_releases import ExecutionReleaseClosedError, accepting_release
 from asaree.services.skill_references import SkillUnavailableError, protect_agent_run
 from asaree.worker.enqueue import enqueue_run
 
@@ -99,18 +100,21 @@ def _to_response(run: Any) -> RunResponse:
 
 
 @router.post("", response_model=RunResponse, status_code=201)
-async def create_run_endpoint(body: CreateRunRequest, user: CurrentUser) -> RunResponse:
+async def create_run_endpoint(body: CreateRunRequest, user: CurrentUser, db: DbSession) -> RunResponse:
     agent = await get_agent(body.agent_id)
     if agent is None or agent.owner_id != user.id:
         raise HTTPException(status_code=404, detail="No such agent")
 
     try:
+        await accepting_release(db)
         async with protect_agent_run(agent, user.id):
             run = await create_run(
                 agent_id=body.agent_id, user_input=body.user_input, pattern_overrides=body.pattern_overrides,
                 owner_id=user.id, metadata=body.metadata, model_config_overrides=body.model_config_override,
             )
             await enqueue_run(run.id)
+    except ExecutionReleaseClosedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except SkillUnavailableError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _to_response(run)

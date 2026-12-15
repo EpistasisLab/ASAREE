@@ -129,6 +129,12 @@ _Avoid_: Workflow, pipeline
 The immutable published snapshot a run executes; for an experiment it includes the canvas and experiment settings together.
 _Avoid_: Protocol version
 
+**Execution release**:
+The software identity recorded on an experiment version. In a hosted deployment, it
+identifies the immutable worker image that prepares attempts, executes protocols, and
+produces measurements. An accepted submission stays on that release until its work
+finishes, including attempts still being prepared when a newer release opens.
+
 **Gated pair**:
 An agent node with its critic gate. `approved` and `revisions_used` are recorded on the worker's node-run.
 _Avoid_: Reviewer, supervisor

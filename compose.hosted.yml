@@ -1,0 +1,76 @@
+x-runtime: &runtime
+  image: ${ASAREE_RUNTIME_REPOSITORY:?}@${ASAREE_EXECUTION_RELEASE:?}
+  env_file: ${ASAREE_HOSTED_RUNTIME_FILE:?}
+  environment:
+    ASAREE_EXECUTION_RELEASE: ${ASAREE_EXECUTION_RELEASE:?}
+    ASAREE_EXECUTION_IMAGE: ${ASAREE_RUNTIME_REPOSITORY:?}@${ASAREE_EXECUTION_RELEASE:?}
+    ASAREE_DATA_ROOT: /app/data
+    ASAREE_API_URL: http://api-${ASAREE_HOSTED_SLOT:?}:8000
+    PYTHON_DOTENV_DISABLED: "1"
+  volumes:
+    - ${ASAREE_HOSTED_DATA:?}:/app/data
+    - ${ASAREE_HOSTED_BACKUPS:?}:/app/backups
+  networks: [slot, shared]
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *runtime
+    image: ${ASAREE_API_IMAGE:-${ASAREE_RUNTIME_REPOSITORY:?}@${ASAREE_EXECUTION_RELEASE:?}}
+    networks:
+      slot:
+        aliases: ["api-${ASAREE_HOSTED_SLOT:?}"]
+      shared: {}
+    command: ["uvicorn", "asaree.app:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=4)"]
+      start_period: 120s
+      interval: 5s
+      timeout: 5s
+      retries: 6
+    stop_grace_period: 5m
+  worker:
+    <<: *runtime
+    command: ["arq", "asaree.worker.settings.WorkerSettings"]
+    healthcheck:
+      test: ["CMD", "arq", "--check", "asaree.worker.settings.WorkerSettings"]
+      start_period: 120s
+      interval: 5s
+      timeout: 5s
+      retries: 6
+  results:
+    <<: *runtime
+    command: ["arq", "asaree.worker.result_settings.ResultWorkerSettings"]
+    healthcheck:
+      test: ["CMD", "arq", "--check", "asaree.worker.result_settings.ResultWorkerSettings"]
+      start_period: 30s
+      interval: 5s
+      timeout: 5s
+      retries: 6
+  frontend:
+    image: ${ASAREE_FRONTEND_IMAGE:?}
+    environment:
+      ASAREE_HOSTED_SLOT: ${ASAREE_HOSTED_SLOT:?}
+      NGINX_ENVSUBST_FILTER: "^ASAREE_HOSTED_SLOT$"
+    ports:
+      - "127.0.0.1:${ASAREE_SLOT_PORT:?}:8080"
+    networks: [slot]
+    restart: unless-stopped
+    stop_grace_period: 5m
+  migrate:
+    <<: *runtime
+    profiles: [migration]
+    restart: "no"
+    command:
+      - sh
+      - -ec
+      - |
+        python -m asaree.migrations backup --dir /app/backups
+        python -m motoro.migrations deploy --url "$$ASAREE_DATABASE_URL"
+        python -m asaree.migrations upgrade
+
+networks:
+  slot:
+  shared:
+    external: true
+    name: asaree-hosted-state

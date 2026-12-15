@@ -14,17 +14,19 @@ from datetime import UTC, datetime, timedelta
 from math import prod
 from typing import Any
 
-from sqlalchemy import Text, cast, func, literal, select, update
+from sqlalchemy import Text, cast, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from asaree.config import get_settings
 from asaree.models.database import get_session
 from asaree.models.dataset import RegisteredDataset
 from asaree.models.factorial_cell import FactorialCell
 from asaree.models.factorial_replicate_result import FactorialReplicateResult
 from asaree.models.factorial_row_result import FactorialRowResult
 from asaree.models.protocol import Protocol
+from asaree.models.protocol_revision import ProtocolRevision
 from asaree.models.protocol_run import ProtocolRun
 from asaree.models.result_job import ResultJob, ResultJobMember
 from asaree.services.indexed_row_source import (
@@ -347,11 +349,6 @@ async def plan_step(
 ) -> None:
     progress = dict(job.progress)
     source = source or await restored_source(db, progress, scope, job.owner_id)
-    protocol = await db.scalar(
-        select(Protocol).where(Protocol.id == scope.protocol_id).with_for_update(key_share=True)
-    )
-    if protocol is None or protocol.published_revision_id != scope.protocol_revision_id:
-        raise ValueError("Publication changed. Prepare and confirm a new batch for the current version.")
     members = list(
         (
             await db.scalars(
@@ -417,6 +414,7 @@ async def plan_step(
             replicate_ids={member.replicate_id},
             prevalidated=True,
             indexed_source=source,
+            confirmed_submission=True,
             **kwargs,
         )
         member.run_id = created[0].id if created else None
@@ -540,16 +538,16 @@ async def drain_result_commands(_ctx: dict[str, Any]) -> None:
             )
             .values(status="expired")
         )
-        ids = list(
-            (
-                await db.scalars(
-                    select(ResultJob.id)
-                    .where(ResultJob.status.in_(("pending", "queued")), ResultJob.kind.in_(("plan", "cancel")))
-                    .order_by(ResultJob.updated_at)
-                    .limit(4)
-                )
-            ).all()
+        commands = select(ResultJob.id).where(
+            ResultJob.status.in_(("pending", "queued")), ResultJob.kind.in_(("plan", "cancel")),
         )
+        if release := get_settings().execution_release:
+            commands = commands.outerjoin(
+                ProtocolRevision, ResultJob.protocol_revision_id == ProtocolRevision.id,
+            ).where(
+                or_(ResultJob.kind == "cancel", ProtocolRevision.execution_release == release),
+            )
+        ids = list((await db.scalars(commands.order_by(ResultJob.updated_at).limit(4))).all())
     deadline = time.monotonic() + TICK_BUDGET_SECONDS
     for identifier in ids:
         with verification_scope():
@@ -560,8 +558,16 @@ async def drain_result_commands(_ctx: dict[str, Any]) -> None:
 
 async def deliver_planned_runs() -> None:
     async with get_session() as db:
-        rows = (
-            await db.execute(
+        if release := get_settings().execution_release:
+            # The database is also the delivery record for requests accepted
+            # directly by the API, including test runs and single replicates.
+            pending = (
+                select(ProtocolRun.id)
+                .join(ProtocolRevision, ProtocolRun.protocol_revision_id == ProtocolRevision.id)
+                .where(ProtocolRun.status == "pending", ProtocolRevision.execution_release == release)
+            )
+        else:
+            pending = (
                 select(ResultJobMember.run_id)
                 .join(ProtocolRun, ProtocolRun.id == ResultJobMember.run_id)
                 .join(ResultJob, ResultJob.id == ResultJobMember.job_id)
@@ -569,10 +575,8 @@ async def deliver_planned_runs() -> None:
                     ProtocolRun.status == "pending",
                     ResultJob.status.in_(("queued", "completed", "cancelled", "failed")),
                 )
-                .order_by(ProtocolRun.created_at)
-                .limit(500)
             )
-        ).all()
+        rows = (await db.execute(pending.order_by(ProtocolRun.created_at).limit(500))).all()
     for (identifier,) in rows:
         try:
             await enqueue_protocol_run(identifier)

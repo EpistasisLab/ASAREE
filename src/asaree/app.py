@@ -12,11 +12,13 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from motoro.config import configure
+from motoro.models.database import system_session
 from motoro.services.credentials import set_credential_resolver
 from motoro.services.mcp_service import hydrate_registry
+from sqlalchemy import text
 
 from asaree.api.agents import router as agents_router
 from asaree.api.auth import router as auth_router
@@ -37,9 +39,10 @@ from asaree.api.skills import router as skills_router
 from asaree.api.stats import router as stats_router
 from asaree.api.users import router as users_router
 from asaree.config import get_settings
-from asaree.models.database import dispose_engine
-from asaree.redis_client import dispose_redis
+from asaree.models.database import dispose_engine, get_session
+from asaree.redis_client import dispose_redis, get_redis
 from asaree.services.credential_resolver import resolve as resolve_credentials
+from asaree.services.execution_releases import execution_release
 from asaree.services.system_mcp_servers import ensure_system_servers, refresh_system_server_capabilities
 
 logger = logging.getLogger(__name__)
@@ -117,6 +120,18 @@ def create_app() -> FastAPI:
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/ready", include_in_schema=False)
+    async def ready() -> dict[str, str]:
+        try:
+            async with get_session() as db, system_session(reason="hosted deployment readiness") as core:
+                await db.execute(text("SELECT active_release FROM execution_deployment WHERE id = 1"))
+                await core.execute(text("SELECT 1"))
+                await get_redis().ping()
+        except Exception as exc:
+            logger.warning("deployment_readiness_failed", exc_info=True)
+            raise HTTPException(status_code=503, detail="Dependencies are unavailable.") from exc
+        return {"execution_release": execution_release()}
 
     @app.get("/api/version")
     async def version() -> dict[str, str]:

@@ -3,7 +3,7 @@
 # provides the node_modules (installed at build time, kept out of the mount
 # by an anonymous volume in compose.yml so the host's own node_modules,
 # if any, doesn't shadow it).
-FROM node:22-slim
+FROM node:22-slim AS development
 
 WORKDIR /app
 
@@ -26,3 +26,16 @@ ENV ASAREE_VITE_CACHE_DIR=/tmp/asaree-vite \
     HOME=/home/node
 ENTRYPOINT ["asaree-entrypoint"]
 CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--configLoader", "runner"]
+
+FROM node:22-slim AS build
+WORKDIR /app
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM nginx:alpine AS hosted
+COPY frontend/hosted-nginx.conf /etc/nginx/templates/default.conf.template
+COPY --from=build /app/dist/ /usr/share/nginx/html/
+
+FROM development AS local

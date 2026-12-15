@@ -27,6 +27,7 @@ from asaree.models.factorial_cell import FactorialCell
 from asaree.models.factorial_replicate_result import FactorialReplicateResult
 from asaree.models.result_job import ResultJob
 from asaree.services.csv_export import layout_stub, result_csv_layout, result_rows_schema
+from asaree.services.execution_releases import release_queue
 from asaree.services.experiment_run_results import summarize_experiment_run_results
 from asaree.services.result_jobs import job_scope
 from asaree.services.result_reads import ResultScope
@@ -115,7 +116,7 @@ async def relay_exports(_ctx: dict[str, Any]) -> None:
             "execute_result_export",
             str(identifier),
             _job_id=f"result-export:{identifier}",
-            _queue_name="arq:results",
+            _queue_name=release_queue("arq:results"),
         )
 
 

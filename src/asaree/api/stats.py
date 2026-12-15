@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import defer
@@ -13,6 +13,7 @@ from asaree.api.experiments import _get_owned_experiment
 from asaree.deps import CurrentUser, DbSession
 from asaree.models.experiment import ResearchExperiment
 from asaree.models.stats_analysis import StatsAnalysis
+from asaree.services.execution_releases import active_release_lock, release_queue
 from asaree.services.stats_distribution import report_distribution
 from asaree.services.stats_findings import describe_report_findings
 from asaree.services.stats_labels import present_summary
@@ -149,7 +150,14 @@ async def report(experiment_id: uuid.UUID, analysis_id: uuid.UUID, user: Current
     )
 
 
-@router.post("/{experiment_id}/automatic-analyses", status_code=202)
+async def accepting_analysis():
+    async with active_release_lock() as accepting:
+        if not accepting:
+            raise HTTPException(409, "The execution release changed. Reload and try again.")
+        yield
+
+
+@router.post("/{experiment_id}/automatic-analyses", status_code=202, dependencies=[Depends(accepting_analysis)])
 async def automatic(
     experiment_id: uuid.UUID, user: CurrentUser, db: DbSession, protocol_revision_id: uuid.UUID | None = None,
 ) -> list[dict]:
@@ -187,7 +195,8 @@ async def automatic(
         pool = await _get_pool()
         for analysis in analyses:
             await pool.enqueue_job(
-                "execute_stats_task", str(analysis.id), _job_id=f"stats:{analysis.id}", _expires=3600
+                "execute_stats_task", str(analysis.id), _job_id=f"stats:{analysis.id}", _expires=3600,
+                _queue_name=release_queue(),
             )
     except Exception as exc:
         for analysis in analyses:

@@ -3,6 +3,7 @@
 arq asaree.worker.result_settings.ResultWorkerSettings
 """
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from arq.connections import RedisSettings
@@ -10,6 +11,7 @@ from arq.cron import cron
 from motoro.config import configure
 
 from asaree.config import get_settings
+from asaree.services.execution_releases import active_release_lock, release_queue
 from asaree.services.package_imports import execute_package_import, relay_imports
 from asaree.services.result_exports import execute_result_export, relay_exports
 from asaree.services.result_jobs import drain_result_commands
@@ -23,18 +25,28 @@ async def startup(_ctx: dict[str, Any]) -> None:
     configure(get_settings())
 
 
+def maintenance(task: Callable[[dict[str, Any]], Awaitable[None]], seconds: set[int]):
+    async def run(ctx: dict[str, Any]) -> None:
+        async with active_release_lock() as accepting:
+            if accepting:
+                await task(ctx)
+
+    return cron(run, name=release_queue(task.__name__), second=seconds)
+
+
 class ResultWorkerSettings:
     functions = [execute_result_export, execute_package_import]
     cron_jobs = [
-        cron(prepare_row_schemas, second=set(range(60))),
-        cron(drain_result_commands, second=set(range(60))),
-        cron(capture_result_usage, second=set(range(0, 60, 5))),
-        cron(refresh_result_summaries, second=set(range(0, 60, 5))),
-        cron(relay_exports, second=set(range(0, 60, 5))),
-        cron(relay_imports, second=set(range(0, 60, 5))),
+        cron(drain_result_commands, name=release_queue("drain_result_commands"), second=set(range(60))),
+        maintenance(prepare_row_schemas, set(range(60))),
+        maintenance(capture_result_usage, set(range(0, 60, 5))),
+        maintenance(refresh_result_summaries, set(range(0, 60, 5))),
+        maintenance(relay_exports, set(range(0, 60, 5))),
+        maintenance(relay_imports, set(range(0, 60, 5))),
     ]
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
-    queue_name = "arq:results"
+    queue_name = release_queue("arq:results")
+    health_check_interval = 5
     on_startup = startup
     on_shutdown = on_shutdown
     max_jobs = 6

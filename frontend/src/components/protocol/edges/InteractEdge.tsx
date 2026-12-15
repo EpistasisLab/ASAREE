@@ -40,9 +40,7 @@ import { EdgeHandoffPanel } from './EdgeHandoffPanel'
 // canvas where most solid edges qualify, and the Design tab already says which
 // strategy is in force.
 //
-// Note the dashes are NOT the same statement as MemoryNode's dashed ring,
-// which means "not yet functional"; here they only mean "connector, not
-// pipeline". Nothing currently renders both, but don't add a third meaning.
+// Dashed edges identify connector relationships.
 const EDGE_STROKE = 'color-mix(in oklch, var(--muted-foreground), transparent 30%)'
 
 function edgeStyle(isMainEdge: boolean, isDirectedFlow: boolean, hovered: boolean): CSSProperties {

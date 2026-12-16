@@ -193,6 +193,10 @@ class Experiments:
         return Experiment(**data)
 
     def delete(self, experiment_id: ResourceId) -> None:
+        """Permanently delete an archived experiment with its canvas, published
+        versions, runs and results. There is no undo. Refuses (409) unless the
+        experiment is archived first (``update(id, archived_at=...)``) and has
+        no active runs. Datasets and other shared library items are kept."""
         self._client._delete(f"/experiments/{experiment_id}")
 
     def update(
@@ -225,9 +229,8 @@ class Experiments:
         (pass a datetime) or unarchives (pass ``None`` explicitly) -- the
         GUI's own Archive/Restore action. Archiving fails with a 409 while
         runs are active, and an archived experiment is read-only until
-        restored. It is the only way end users are meant to remove an
-        experiment from their active list (the GUI no longer exposes ``delete()`` at all, to prevent accidental data
-        loss; it's still here for scripted cleanup)."""
+        restored. Once archived, it can be removed for good with
+        ``delete()``."""
         payload: dict[str, Any] = {}
         if not isinstance(name, UnsetType):
             payload["name"] = name

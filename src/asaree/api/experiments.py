@@ -20,7 +20,7 @@ from motoro.services import mcp_service
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
-from asaree.api.archived import reject_archived, require_archivable
+from asaree.api.archived import reject_archived, require_archivable, require_deletable
 from asaree.deps import CurrentUser, DbSession
 from asaree.services.csv_export import replicates_that_ran, replicates_to_csv, result_rows_schema, result_rows_to_csv
 from asaree.services.datasets import get_dataset
@@ -44,6 +44,7 @@ from asaree.services.experiments import (
     create_untitled_experiment,
     delete_experiment,
     get_dataset_ids_by_experiment,
+    get_deletion_impact,
     get_experiment,
     get_experiment_by_name,
     get_experiment_dataset_ids,
@@ -721,7 +722,12 @@ async def update_experiment_endpoint(
         await sync_protocol_names_to_experiment(
             db, experiment_id=experiment_id, experiment_name=experiment.name, owner_id=user.id
         )
-    return _experiment_response(experiment, await get_experiment_dataset_ids(db, experiment_id))
+    response = _experiment_response(experiment, await get_experiment_dataset_ids(db, experiment_id))
+    if "archived_at" in fields:
+        # Before answering: the list is refetched straight away, and must show
+        # the experiment in its new tab.
+        await db.commit()
+    return response
 
 
 @router.post("/{experiment_id}/lock", response_model=ExperimentResponse)
@@ -778,10 +784,36 @@ async def unlock_experiment_endpoint(experiment_id: uuid.UUID, user: CurrentUser
     return _experiment_response(experiment, await get_experiment_dataset_ids(db, experiment_id))
 
 
+class DeletionImpactResponse(BaseModel):
+    version_count: int
+    run_count: int
+    # Replicates and dataset rows with recorded scores.
+    result_count: int
+
+
+@router.get("/{experiment_id}/deletion-impact", response_model=DeletionImpactResponse)
+async def get_deletion_impact_endpoint(
+    experiment_id: uuid.UUID, user: CurrentUser, db: DbSession
+) -> DeletionImpactResponse:
+    """What permanently deleting this experiment would destroy."""
+    await _get_owned_experiment(db, experiment_id, user)
+    return DeletionImpactResponse(**await get_deletion_impact(db, experiment_id))
+
+
 @router.delete("/{experiment_id}", status_code=204)
 async def delete_experiment_endpoint(experiment_id: uuid.UUID, user: CurrentUser, db: DbSession) -> None:
+    """Permanently delete an archived experiment: its canvas, published versions,
+    runs, results, agents and workspace files. Shared library items it used
+    (datasets, skills, personas, knowledge, connections) are kept.
+
+    409 unless it is archived and has no active runs. Agent history and files
+    are removed shortly afterwards by the result worker."""
     await _get_owned_experiment(db, experiment_id, user)
+    await require_deletable(db, experiment_id)
     await delete_experiment(db, experiment_id)
+    # Before answering, so a list refetched straight away no longer has it and
+    # a constraint checked at commit is reported rather than lost.
+    await db.commit()
 
 
 @router.post("/{experiment_id}/generate-design", response_model=list[ReplicateResponse])

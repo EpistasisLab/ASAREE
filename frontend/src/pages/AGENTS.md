@@ -17,6 +17,9 @@ integration, also read [protocol instructions](../components/protocol/AGENTS.md)
 - Active and archived experiments live in separate tabs (`?view=archived`), never mixed in
   one grid. Search, filters, and sorting carry across tabs; tab counts are unfiltered totals.
   Call the reverse of Archive "Restore" in the UI.
+- Permanent deletion is offered only on archived tiles, always through
+  `DeleteExperimentDialog`: it states what is lost and what is kept, and requires typing the
+  name when the experiment has runs or results.
 - Archived experiments open read-only. `ProtocolCanvasPage` renders them with the saved-version
   views and never mounts the editable canvas or Design tab, which autosave. The API rejects
   edits, publishing, and runs until restored, and refuses to archive while runs are active.

@@ -13,10 +13,12 @@ import {
   MoreVertical,
   Search,
   SlidersHorizontal,
+  Trash2,
   X,
 } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { AppHeader } from '@/components/AppHeader'
+import { DeleteExperimentDialog } from '@/components/DeleteExperimentDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -24,6 +26,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
@@ -106,8 +109,9 @@ export function ExperimentsPage() {
     return params
   })
 
-  // The experiment as it was before the change, so Undo can put back its exact archived_at.
-  const [notice, setNotice] = useState<Experiment | null>(null)
+  // `undo` is the experiment as it was before the change, so Undo can put back its exact archived_at.
+  const [notice, setNotice] = useState<{ message: string; undo?: Experiment } | null>(null)
+  const [deleting, setDeleting] = useState<Experiment | null>(null)
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(null), NOTICE_MS)
@@ -123,9 +127,18 @@ export function ExperimentsPage() {
       queryClient.setQueryData(['experiments', updated.id], updated)
       // Exact: archiving doesn't change the per-experiment summaries nested under this prefix.
       void queryClient.invalidateQueries({ queryKey: LIST_QUERY_KEY, exact: true })
-      if (!undo) setNotice(experiment)
+      if (!undo) {
+        setNotice({ message: `“${experiment.name}” ${updated.archived_at === null ? 'restored' : 'archived'}`, undo: experiment })
+      }
     },
   })
+  function handleDeleted(experiment: Experiment) {
+    setDeleting(null)
+    queryClient.setQueryData<Experiment[]>(LIST_QUERY_KEY, (prev) => prev?.filter((row) => row.id !== experiment.id))
+    queryClient.removeQueries({ queryKey: ['experiments', experiment.id], type: 'inactive' })
+    void queryClient.invalidateQueries({ queryKey: LIST_QUERY_KEY, exact: true })
+    setNotice({ message: `“${experiment.name}” permanently deleted` })
+  }
 
   const archivedCount = data?.filter((experiment) => viewOf(experiment) === 'archived').length ?? 0
   const viewCounts: Record<View, number> = { active: (data?.length ?? 0) - archivedCount, archived: archivedCount }
@@ -384,24 +397,31 @@ export function ExperimentsPage() {
                               )}
                             </div>
                             {/* Portaled menu clicks still bubble through React to the card's navigation. */}
-                            {!archived && (
-                              <div className="-mt-1 -mr-2 shrink-0" onClick={(event) => event.stopPropagation()}>
-                                <DropdownMenu>
-                                  <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${experiment.name}`} />}>
-                                    <MoreVertical className="size-4" />
-                                  </DropdownMenuTrigger>
-                                  <DropdownMenuContent align="end">
-                                    <DropdownMenuItem
-                                      disabled={archiveMutation.isPending}
-                                      onClick={() => archiveMutation.mutate({ experiment, archivedAt: new Date().toISOString() })}
-                                    >
-                                      <Archive className="size-4" />
-                                      Archive
-                                    </DropdownMenuItem>
-                                  </DropdownMenuContent>
-                                </DropdownMenu>
-                              </div>
-                            )}
+                            <div className="-mt-1 -mr-2 shrink-0" onClick={(event) => event.stopPropagation()}>
+                              <DropdownMenu>
+                                <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${experiment.name}`} />}>
+                                  <MoreVertical className="size-4" />
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-auto">
+                                  <DropdownMenuItem
+                                    disabled={archiveMutation.isPending}
+                                    onClick={() => archiveMutation.mutate({ experiment, archivedAt: archived ? null : new Date().toISOString() })}
+                                  >
+                                    {archived ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}
+                                    {archived ? 'Restore' : 'Archive'}
+                                  </DropdownMenuItem>
+                                  {archived && (
+                                    <>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem variant="destructive" onClick={() => setDeleting(experiment)}>
+                                        <Trash2 className="size-4" />
+                                        Delete permanently…
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </div>
                           </div>
                           <CardDescription
                             className="line-clamp-3 min-h-15"
@@ -416,24 +436,7 @@ export function ExperimentsPage() {
                             <span className="text-muted-foreground/40">·</span>
                             <span className="text-muted-foreground/60">#{experiment.id.slice(0, 8)}</span>
                           </div>
-                          <div className="flex items-center gap-3">
-                            {archived && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                aria-label={`Restore ${experiment.name}`}
-                                disabled={archiveMutation.isPending}
-                                onClick={(event) => {
-                                  event.stopPropagation()
-                                  archiveMutation.mutate({ experiment, archivedAt: null })
-                                }}
-                              >
-                                <ArchiveRestore className="size-3.5" />
-                                Restore
-                              </Button>
-                            )}
-                            <ArrowRight className="size-4 opacity-60 transition-all group-hover/card:translate-x-1 group-hover/card:text-[color:var(--card-accent,var(--primary))] group-hover/card:opacity-100" />
-                          </div>
+                          <ArrowRight className="size-4 opacity-60 transition-all group-hover/card:translate-x-1 group-hover/card:text-[color:var(--card-accent,var(--primary))] group-hover/card:opacity-100" />
                         </CardContent>
                       </Card>
                     )
@@ -475,18 +478,24 @@ export function ExperimentsPage() {
         </Tabs>
       </main>
 
+      {deleting && (
+        <DeleteExperimentDialog experiment={deleting} onClose={() => setDeleting(null)} onDeleted={() => handleDeleted(deleting)} />
+      )}
+
       {/* Stays mounted so screen readers announce notices as they appear. */}
       <div role="status" className="pointer-events-none fixed inset-x-0 bottom-6 z-40 flex justify-center px-4">
         {notice && (
           <div className="pointer-events-auto flex max-w-full animate-in items-center gap-2 rounded-lg border bg-popover py-2 pr-2 pl-4 text-sm text-popover-foreground shadow-lg fade-in slide-in-from-bottom-2">
-            <span className="min-w-0 truncate">“{notice.name}” {viewOf(notice) === 'active' ? 'archived' : 'restored'}</span>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => archiveMutation.mutate({ experiment: notice, archivedAt: notice.archived_at, undo: true })}
-            >
-              Undo
-            </Button>
+            <span className="min-w-0 truncate">{notice.message}</span>
+            {notice.undo && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => archiveMutation.mutate({ experiment: notice.undo!, archivedAt: notice.undo!.archived_at, undo: true })}
+              >
+                Undo
+              </Button>
+            )}
             <Button variant="ghost" size="icon-sm" aria-label="Dismiss" onClick={() => setNotice(null)}>
               <X className="size-4" />
             </Button>

@@ -147,11 +147,9 @@ function EditDescriptionDialog({
 // global Create menu, so a canvas can never be changed by accident here.
 // No Restore here: archived experiments open read-only without this menu, and
 // ProtocolCanvasPage shows its own Restore button.
-// Deliberately no Delete here (or anywhere in the GUI) -- Archive is the
-// only lifecycle-destructive action end users get, so a misclick can't
-// silently lose an experiment's runs/cells. DELETE /experiments/{id} still
-// exists on the backend/SDK for scripted cleanup; experimentsApi.remove is
-// intentionally unused by any GUI surface.
+// Deliberately no Delete here: permanent deletion is a second step, offered only
+// for archived experiments on the Experiments page, so one misclick on a canvas
+// can't lose an experiment's runs.
 export function ProtocolCanvasMenu({
   protocolId,
   experimentId,

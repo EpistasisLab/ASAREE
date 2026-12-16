@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
-import { experimentsApi, packageImportsApi } from '@/api/client'
-import type { Experiment } from '@/types/experiments'
+import { experimentsApi, packageImportsApi, protocolsApi } from '@/api/client'
+import type { DeletionImpact, Experiment } from '@/types/experiments'
+import type { Protocol } from '@/types/protocols'
 import type { ExecutionSummary } from '@/types/executionResults'
 import { ExperimentsPage } from './ExperimentsPage'
 
@@ -29,6 +30,9 @@ function setup({ archived = [], path = '/experiments' }: { archived?: number[]; 
     archived_at: archived.includes(i) ? ARCHIVED_AT : null,
   } as Experiment))
   vi.spyOn(experimentsApi, 'list').mockImplementation(async () => [...experiments])
+  vi.spyOn(experimentsApi, 'remove').mockImplementation(async (id) => {
+    experiments.splice(experiments.findIndex((experiment) => experiment.id === id), 1)
+  })
   vi.spyOn(experimentsApi, 'update').mockImplementation(async (id, data) => {
     const index = experiments.findIndex((experiment) => experiment.id === id)
     experiments[index] = { ...experiments[index], ...data } as Experiment
@@ -113,7 +117,8 @@ it('archives from the tile menu without opening the experiment, and undoes it', 
 it('restores from the archived view, and undo keeps the original archive time', async () => {
   const user = userEvent.setup()
   setup({ archived: [3], path: '/experiments?view=archived' })
-  await user.click(await screen.findByRole('button', { name: 'Restore Study 3' }))
+  await user.click(await screen.findByRole('button', { name: 'Actions for Study 3' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Restore' }))
   expect(await screen.findByText('No archived experiments.')).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Undo' }))
   expect(await screen.findByText('Study 3')).toBeInTheDocument()
@@ -143,4 +148,57 @@ it('links to the archive when every experiment is archived', async () => {
   expect(await screen.findByText('All experiments are archived.')).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'View archived' }))
   expect(await screen.findByText('Study 0')).toBeInTheDocument()
+})
+
+async function openDeleteDialog(impact: DeletionImpact, published: string | null = 'v1') {
+  const user = userEvent.setup()
+  setup({ archived: [3, 4], path: '/experiments?view=archived' })
+  vi.spyOn(experimentsApi, 'getDeletionImpact').mockResolvedValue(impact)
+  vi.spyOn(protocolsApi, 'list').mockResolvedValue([{ id: 'p', published_revision_id: published } as Protocol])
+  await user.click(await screen.findByRole('button', { name: 'Actions for Study 3' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete permanently…' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Delete this experiment permanently?' })
+  return { user, dialog }
+}
+
+it('requires typing the name before deleting an experiment with results', async () => {
+  const { user, dialog } = await openDeleteDialog({ version_count: 1, run_count: 240, result_count: 12 })
+  expect(await within(dialog).findByText(/1 published version, 240 runs and 12 scored results will be deleted/)).toBeInTheDocument()
+  expect(await within(dialog).findByRole('button', { name: 'Experiment package' })).toBeInTheDocument()
+  expect(within(dialog).getByRole('button', { name: 'Results (CSV)' })).toBeInTheDocument()
+  const confirm = within(dialog).getByRole('button', { name: 'Delete permanently' })
+  expect(confirm).toBeDisabled()
+  await user.type(within(dialog).getByRole('textbox'), 'Study 4{Enter}')
+  expect(confirm).toBeDisabled()
+  expect(experimentsApi.remove).not.toHaveBeenCalled()
+
+  await user.clear(within(dialog).getByRole('textbox'))
+  await user.type(within(dialog).getByRole('textbox'), 'Study 3')
+  await user.click(confirm)
+  await waitFor(() => expect(screen.queryByText('Study 3')).not.toBeInTheDocument())
+  expect(experimentsApi.remove).toHaveBeenCalledWith('experiment-3')
+  expect(screen.getByText('Study 4')).toBeInTheDocument()
+  expect(screen.getByRole('status')).toHaveTextContent('“Study 3” permanently deleted')
+  expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+})
+
+it('deletes an unused experiment without typing, and reports a refusal', async () => {
+  const { user, dialog } = await openDeleteDialog({ version_count: 0, run_count: 0, result_count: 0 }, null)
+  vi.mocked(experimentsApi.remove).mockRejectedValueOnce(new Error('Stop or finish active runs before deleting this experiment.'))
+  const confirm = within(dialog).getByRole('button', { name: 'Delete permanently' })
+  await waitFor(() => expect(confirm).toBeEnabled())
+  expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument()
+  expect(within(dialog).queryByRole('button', { name: 'Experiment package' })).not.toBeInTheDocument()
+  await user.click(confirm)
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('Stop or finish active runs')
+  await user.click(confirm)
+  await waitFor(() => expect(screen.queryByText('Study 3')).not.toBeInTheDocument())
+})
+
+it('does not offer permanent deletion for active experiments', async () => {
+  const user = userEvent.setup()
+  setup()
+  await user.click(await screen.findByRole('button', { name: 'Actions for Study 0' }))
+  expect(await screen.findByRole('menuitem', { name: 'Archive' })).toBeInTheDocument()
+  expect(screen.queryByRole('menuitem', { name: 'Delete permanently…' })).not.toBeInTheDocument()
 })

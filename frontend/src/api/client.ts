@@ -13,6 +13,7 @@ import type {
 import type { Agent } from '@/types/agents'
 import type { Dataset } from '@/types/datasets'
 import type {
+  DeletionImpact,
   DesignImpact,
   DesignRevision,
   DesignSpec,
@@ -355,7 +356,10 @@ export const experimentsApi = {
   ) => request<Experiment>(`/experiments/${id}`, { method: 'PATCH', body: data }),
   lock: (id: string) => request<Experiment>(`/experiments/${id}/lock`, { method: 'POST' }),
   unlock: (id: string) => request<Experiment>(`/experiments/${id}/unlock`, { method: 'POST' }),
+  // Permanent, with every version, run and result. Refused unless the
+  // experiment is archived and has no active runs.
   remove: (id: string) => request<void>(`/experiments/${id}`, { method: 'DELETE' }),
+  getDeletionImpact: (id: string) => request<DeletionImpact>(`/experiments/${id}/deletion-impact`),
   // The experiment's current design cells; pass a revisionId to read a
   // superseded revision's instead (the design-history drill-down).
   listReplicates: (id: string, revisionId?: string) =>

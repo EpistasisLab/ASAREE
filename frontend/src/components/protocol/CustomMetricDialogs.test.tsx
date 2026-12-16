@@ -162,6 +162,7 @@ describe('CustomMetricFlow', () => {
       capabilities: { tools: [{ name: 'score', input_schema: { properties: {} } }, { name: 'explain', input_schema: { properties: {} } }] },
       authentication: { auth_mode: 'none', configured: false, authorization_required: false, static_headers_configured: false, stdio_env_configured: false, stdio_env_names: [] },
       credential_management_allowed: true,
+      managed_by: 'user',
       created_at: '',
     }])
     const graph = {

@@ -13,6 +13,7 @@ import type {
 import type { Agent } from '@/types/agents'
 import type { Dataset } from '@/types/datasets'
 import type {
+  DeletionImpact,
   DesignImpact,
   DesignRevision,
   DesignSpec,
@@ -338,7 +339,8 @@ export const experimentsApi = {
       measurement_plan?: MeasurementPlan | null
       measurement_validation_protocol_id?: string | null
       metric_recommendations?: MetricRecommendationMetadata | null
-      // A timestamp to archive, null to unarchive -- canvas menu's Archive/Unarchive action.
+      // A timestamp to archive, null to restore. Refused while runs are active;
+      // an archived experiment rejects every other change until restored.
       archived_at?: string | null
       // The experiment's whole attached-dataset list, in canvas wiring order
       // -- a full replacement, not a merge ([] detaches everything). Sent
@@ -354,7 +356,10 @@ export const experimentsApi = {
   ) => request<Experiment>(`/experiments/${id}`, { method: 'PATCH', body: data }),
   lock: (id: string) => request<Experiment>(`/experiments/${id}/lock`, { method: 'POST' }),
   unlock: (id: string) => request<Experiment>(`/experiments/${id}/unlock`, { method: 'POST' }),
+  // Permanent, with every version, run and result. Refused unless the
+  // experiment is archived and has no active runs.
   remove: (id: string) => request<void>(`/experiments/${id}`, { method: 'DELETE' }),
+  getDeletionImpact: (id: string) => request<DeletionImpact>(`/experiments/${id}/deletion-impact`),
   // The experiment's current design cells; pass a revisionId to read a
   // superseded revision's instead (the design-history drill-down).
   listReplicates: (id: string, revisionId?: string) =>
@@ -520,9 +525,7 @@ export const runsApi = {
 }
 
 export const mcpServersApi = {
-  // Only the caller's own registered servers -- matches GET /mcp-servers'
-  // existing scope (system servers like asaree-workspace aren't listed here
-  // either; not something the MCP Tool node picker widens).
+  // The caller's own registered servers plus the deployment's built-in ones.
   list: () => request<McpServer[]>('/mcp-servers'),
   get: (id: string) => request<McpServer>(`/mcp-servers/${id}`),
   // Registers a connection the user typed in themselves -- backs the MCP
@@ -542,6 +545,7 @@ export const mcpServersApi = {
   // Re-dials and re-discovers tools. The repair path for a server registered
   // while it happened to be down.
   reconnect: (id: string) => request<McpServer>(`/mcp-servers/${id}/reconnect`, { method: 'POST' }),
+  // 409, naming the experiments, while a canvas or published version uses it.
   remove: (id: string) => request<void>(`/mcp-servers/${id}`, { method: 'DELETE' }),
 }
 

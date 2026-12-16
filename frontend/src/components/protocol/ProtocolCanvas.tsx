@@ -71,6 +71,7 @@ import { displayFactorName } from '@/lib/factorLabels'
 import { restoreReasonActRecentTurns } from '@/lib/reasonActSettings'
 import { newNodeId } from '@/lib/nodeId'
 import { handoffPeers, promptReferenceScope } from '@/lib/promptReferences'
+import { LEGACY_MODEL_NODE_TYPES, migrateLegacyHandles } from '@/lib/legacyGraph'
 import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, protocolGraphQueryKey, protocolRevisionQueryKey, serializeProtocolGraph, toPersistedGraph } from '@/lib/protocolGraph'
 import { TERMINAL_RUN_STATUSES } from '@/lib/protocolRun'
 import { nodeDisplayNames } from '@/lib/nodeNames'
@@ -344,14 +345,6 @@ function parserPositionFor(agent: Node, otherNodes: Node[]) {
 // services/protocol_execution.py) so a graph that's never opened still runs,
 // and this covers a tab that loaded before the deploy and is still autosaving
 // old-spelling edges.
-const LEGACY_MODEL_NODE_TYPES: Record<string, string> = {
-  llm_anthropic: 'model_anthropic',
-  llm_openai: 'model_openai',
-  llm_azure_foundry: 'model_azure_foundry',
-  llm_openrouter: 'model_openrouter',
-  llm_local: 'model_local',
-}
-
 function migrateLegacyNodes(graph: ProtocolGraph, editable: boolean): Node[] {
   return (graph.nodes as Node[]).map((node) => {
     if (editable && node.type === 'pattern_reason_act') {
@@ -377,23 +370,6 @@ function migrateLegacyNodes(graph: ProtocolGraph, editable: boolean): Node[] {
     }
     const type = LEGACY_MODEL_NODE_TYPES[node.type ?? '']
     return type ? { ...node, type } : node
-  })
-}
-
-function migrateLegacyHandles(graph: ProtocolGraph): Edge[] {
-  const datasetIds = new Set(graph.nodes.filter((n) => n.type === 'dataset').map((n) => n.id))
-  return (graph.edges as Edge[]).map((e) => {
-    if (e.targetHandle === 'ai' || e.targetHandle === 'llm' || e.sourceHandle === 'ai' || e.sourceHandle === 'llm') {
-      return {
-        ...e,
-        sourceHandle: e.sourceHandle === 'ai' || e.sourceHandle === 'llm' ? 'model' : e.sourceHandle,
-        targetHandle: e.targetHandle === 'ai' || e.targetHandle === 'llm' ? 'model' : e.targetHandle,
-      }
-    }
-    if (e.targetHandle === 'resource' || (e.targetHandle === 'tool' && datasetIds.has(e.source))) {
-      return { ...e, sourceHandle: 'dataset', targetHandle: 'dataset' }
-    }
-    return e
   })
 }
 

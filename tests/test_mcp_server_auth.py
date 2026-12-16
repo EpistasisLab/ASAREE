@@ -141,6 +141,7 @@ async def test_server_response_exposes_only_safe_authentication_metadata(
         id=server_id,
         owner_id=owner_id,
         name="private-server",
+        is_system=False,
         transport=SimpleNamespace(value="http"),
         command=None,
         url="https://mcp.example/mcp",
@@ -168,6 +169,7 @@ async def test_server_response_exposes_only_safe_authentication_metadata(
 
     assert payload["authentication"]["auth_mode"] == "static_headers"
     assert payload["credential_management_allowed"] is True
+    assert payload["managed_by"] == "user"
     assert "headers" not in payload
     assert "encrypted-secret-material" not in str(payload)
 

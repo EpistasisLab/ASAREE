@@ -36,8 +36,9 @@ ASAREE's `skill_references` table retains IDs for draft canvases, experiment
 factor choices, design revisions, published experiment versions, and runs.
 Deleting a referenced skill returns HTTP 409 with its retained usages. Removing
 a draft node does not release published versions or historical runs. Deletion
-also checks Motoro's retained agent configurations and agent-run snapshots;
-deleting an experiment alone does not erase those runtime records. Reference
+also checks Motoro's retained agent configurations and agent-run snapshots.
+Permanently deleting an archived experiment releases those too, once the result
+worker has removed its agents and workspace files (within about a minute). Reference
 rows disappear with their owning records; no skill content is copied or garbage
 collected. Position and unrelated configuration saves do not resolve skill
 bundles or update reference rows.

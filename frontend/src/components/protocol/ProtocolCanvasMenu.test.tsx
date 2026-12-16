@@ -78,3 +78,13 @@ it('checks live canvas edits before autosave when downloading from the menu', as
   expect(await screen.findByText('Publish before exporting')).toBeInTheDocument()
   expect(create).not.toHaveBeenCalled()
 })
+
+it('explains why an experiment with active runs cannot be archived', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(experimentsApi, 'update').mockRejectedValue(new Error('Stop or finish active runs before archiving.'))
+  show()
+  await user.click(screen.getByRole('button', { name: 'Experiment menu' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Archive' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Could not archive this experiment' })
+  expect(dialog).toHaveTextContent('Stop or finish active runs before archiving.')
+})

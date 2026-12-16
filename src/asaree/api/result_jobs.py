@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 
+from asaree.api.archived import require_runnable
 from asaree.api.result_reads import Scope
 from asaree.deps import CurrentUser, DbSession
 from asaree.models.protocol import Protocol
@@ -110,6 +111,8 @@ async def create(
         or any(index < 0 for index in command.row_indices)
     ):
         raise HTTPException(status_code=422, detail="Row selection requires one replicate and nonnegative indices.")
+    if command.kind == "plan":
+        await require_runnable(db, scope.protocol_id)
     try:
         job = await result_jobs.create_job(
             db,
@@ -135,6 +138,16 @@ async def get(experiment_id: uuid.UUID, job_id: uuid.UUID, user: CurrentUser, db
 @router.post("/{job_id}/confirm", status_code=202)
 async def confirm(experiment_id: uuid.UUID, job_id: uuid.UUID, user: CurrentUser, db: DbSession) -> dict[str, Any]:
     await db.execute(text("SET LOCAL statement_timeout = '5s'"))
+    # Protocol before job, the order the batch worker locks them in. Only the id
+    # is read here, so the job itself is still loaded fresh under its lock.
+    protocol_id = await db.scalar(
+        select(ResultJob.protocol_id).where(
+            ResultJob.id == job_id, ResultJob.owner_id == user.id, ResultJob.experiment_id == experiment_id
+        )
+    )
+    if protocol_id is None:
+        raise HTTPException(status_code=404, detail="job_not_found")
+    await require_runnable(db, protocol_id)
     await db.execute(
         select(ResultJob.id)
         .where(ResultJob.id == job_id, ResultJob.owner_id == user.id, ResultJob.experiment_id == experiment_id)

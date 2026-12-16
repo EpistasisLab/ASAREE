@@ -90,8 +90,8 @@ class ResearchExperiment(Base, TimestampMixin):
     # on top of that list for the SDK and notebook, but it's a view, not
     # storage.
     #
-    # Null = active. A safer alternative to delete_experiment (which cascades
-    # every FactorialCell and replicate result under it) -- archiving just hides the
+    # Null = active. The reversible alternative to delete_experiment (which
+    # removes the canvas, runs and results for good) -- archiving just hides the
     # experiment from the default list (see list_experiments's
     # include_archived kwarg), reversible by clearing this back to null. A
     # timestamp rather than a bool gives "when" for free, same reasoning as

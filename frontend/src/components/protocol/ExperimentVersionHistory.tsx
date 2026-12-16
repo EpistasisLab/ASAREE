@@ -19,9 +19,9 @@ function changeSummary(version: ProtocolRevision, previous?: ProtocolRevision) {
   return changes.length ? `Changed: ${changes.join(', ')}` : 'Experiment definition unchanged'
 }
 
-function VersionEntry({ version, previous, current, selected, protocolId, onSelect }: {
+function VersionEntry({ version, previous, current, selected, protocolId, readOnly, onSelect }: {
   version: ProtocolRevision; previous?: ProtocolRevision; current: boolean; selected: boolean;
-  protocolId: string; onSelect: (id: string) => void
+  protocolId: string; readOnly: boolean; onSelect: (id: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const [editing, setEditing] = useState(false)
@@ -55,15 +55,15 @@ function VersionEntry({ version, previous, current, selected, protocolId, onSele
         <div className="flex gap-2"><Button size="sm" type="submit" disabled={mutation.isPending}>{mutation.isPending ? 'Saving…' : 'Save details'}</Button><Button size="sm" variant="outline" type="button" disabled={mutation.isPending} onClick={() => setEditing(false)}>Cancel</Button></div>
       </form> : <>
         <p className="whitespace-pre-wrap break-words text-sm">{version.note || 'No note yet.'}</p>
-        <Button variant="ghost" size="sm" onClick={() => { setName(version.name ?? ''); setNote(version.note ?? ''); mutation.reset(); setEditing(true) }}>Edit name and note</Button>
+        {!readOnly && <Button variant="ghost" size="sm" onClick={() => { setName(version.name ?? ''); setNote(version.note ?? ''); mutation.reset(); setEditing(true) }}>Edit name and note</Button>}
       </>}
     </div>}
   </Card>
 }
 
-export function ExperimentVersionHistory({ versions, protocolId, publishedId, selectedId, search, onSearch, onSelect }: {
+export function ExperimentVersionHistory({ versions, protocolId, publishedId, selectedId, search, readOnly = false, onSearch, onSelect }: {
   versions: ProtocolRevision[]; protocolId: string; publishedId?: string | null; selectedId: string;
-  search: string; onSearch: (value: string) => void; onSelect: (id: string) => void
+  search: string; readOnly?: boolean; onSearch: (value: string) => void; onSelect: (id: string) => void
 }) {
   const [filter, setFilter] = useState('all')
   const [visibleCount, setVisibleCount] = useState(10)
@@ -82,7 +82,7 @@ export function ExperimentVersionHistory({ versions, protocolId, publishedId, se
     <p className="text-xs text-muted-foreground">{matches.length} of {versions.length} versions · newest first</p>
     {current && <p className="text-xs text-muted-foreground">The production version stays at the top.</p>}
     <div className="max-h-[50vh] space-y-2 overflow-y-auto p-1" aria-label="Matching versions">
-      {visible.slice(0, visibleCount).map(item => <VersionEntry key={item.id} version={item} previous={versions[versions.indexOf(item) + 1]} current={item.id === publishedId} selected={item.id === selectedId} protocolId={protocolId} onSelect={onSelect} />)}
+      {visible.slice(0, visibleCount).map(item => <VersionEntry key={item.id} version={item} previous={versions[versions.indexOf(item) + 1]} current={item.id === publishedId} selected={item.id === selectedId} protocolId={protocolId} readOnly={readOnly} onSelect={onSelect} />)}
       {visible.length > visibleCount && <Button variant="outline" size="sm" onClick={() => setVisibleCount(visibleCount + 10)}>Show more versions</Button>}
       {!matches.length && <p role="status" className="py-3 text-sm text-muted-foreground">No versions match your search.</p>}
     </div>

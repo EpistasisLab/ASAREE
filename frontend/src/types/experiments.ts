@@ -212,6 +212,13 @@ export interface Experiment {
   archived_at: string | null
 }
 
+// What permanently deleting an experiment would destroy.
+export interface DeletionImpact {
+  version_count: number
+  run_count: number
+  result_count: number
+}
+
 export interface MetricRecommendationMetadata {
   applied_version: number | null
   dismissed_version: number | null

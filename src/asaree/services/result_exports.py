@@ -34,6 +34,8 @@ from asaree.worker.enqueue import _get_pool
 
 logger = logging.getLogger(__name__)
 RETENTION = timedelta(hours=24)
+# Held for as long as any export is being written; one runs at a time.
+EXPORT_LOCK = 73912842
 
 
 def package_filename(experiment_name: str, *, version: int, metadata: bool = False) -> str:
@@ -46,6 +48,19 @@ def export_path(identifier: uuid.UUID, *, metadata: bool = False, package: bool 
     root = Path(get_settings().result_export_dir)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     return root / f"{identifier}.{'schema.json' if metadata else 'zip' if package else 'csv'}"
+
+
+def remove_export_files(identifier: uuid.UUID) -> None:
+    for path in (
+        export_path(identifier),
+        export_path(identifier, metadata=True),
+        export_path(identifier).with_suffix(".part"),
+        export_path(identifier, package=True),
+        export_path(identifier, package=True).with_suffix(".part"),
+    ):
+        path.unlink(missing_ok=True)
+    for staging in export_path(identifier).parent.glob(f".{identifier}-package-*"):
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def download_token(job: ResultJob) -> str:
@@ -97,16 +112,7 @@ async def relay_exports(_ctx: dict[str, Any]) -> None:
             ).all()
         )
         for identifier in expired:
-            for path in (
-                export_path(identifier),
-                export_path(identifier, metadata=True),
-                export_path(identifier).with_suffix(".part"),
-                export_path(identifier, package=True),
-                export_path(identifier, package=True).with_suffix(".part"),
-            ):
-                await asyncio.to_thread(path.unlink, missing_ok=True)
-            for staging in export_path(identifier).parent.glob(f".{identifier}-package-*"):
-                await asyncio.to_thread(shutil.rmtree, staging, ignore_errors=True)
+            await asyncio.to_thread(remove_export_files, identifier)
         if expired:
             await db.execute(update(ResultJob).where(ResultJob.id.in_(expired)).values(status="expired"))
     pool = await _get_pool()
@@ -233,7 +239,7 @@ async def execute_result_export(_ctx: dict[str, Any], job_id: str) -> None:
             await db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             # One expensive export globally; transaction locks also release on
             # worker death. Durable running jobs are relayed again after ARQ loss.
-            if not await db.scalar(select(func.pg_try_advisory_xact_lock(73912842))):
+            if not await db.scalar(select(func.pg_try_advisory_xact_lock(EXPORT_LOCK))):
                 return
             job = await db.get(ResultJob, identifier)
             if job is None or job.kind != "export" or job.status not in ("pending", "running"):

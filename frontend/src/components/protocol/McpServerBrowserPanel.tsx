@@ -1,6 +1,8 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, Plug, X } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, Plug, Trash2, X } from 'lucide-react'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { nodeAccent } from '@/lib/nodeAccent'
@@ -30,6 +32,10 @@ import type { McpServer } from '@/types/mcpServers'
 // the list because it's the answer to "none of these is what I want" -- which
 // is exactly when a user has stopped reading the list -- and it stays put when
 // the search box filters everything else away.
+//
+// Like the skill and knowledge browsers, this is also where a server you added
+// is deleted. Built-in servers belong to the deployment, so they carry a badge
+// instead of a control the API would refuse.
 export function McpServerBrowserPanel({
   onPick,
   onConnect,
@@ -50,7 +56,15 @@ export function McpServerBrowserPanel({
 }) {
   const [query, setQuery] = useState('')
   const [connectOpen, setConnectOpen] = useState(false)
+  // Which row is showing its inline confirmation; see SkillBrowserPanel.
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
+  const queryClient = useQueryClient()
   const serversQuery = useQuery({ queryKey: ['mcp-servers'], queryFn: () => mcpServersApi.list() })
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => mcpServersApi.remove(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['mcp-servers'] }),
+    onSettled: () => setConfirmingDeleteId(null),
+  })
   const servers = selectableMcpServers(serversQuery.data ?? [], undefined, revealHiddenServers)
   const term = query.trim().toLowerCase()
   const filtered = servers.filter(
@@ -117,30 +131,78 @@ export function McpServerBrowserPanel({
             const preset = presetForServer(server)
             const toolCount = server.capabilities?.tools?.length ?? 0
             return (
-              <Card key={server.id} style={cardAccent(nodeAccent('mcp_tool'))} className="gap-0 p-0">
-                <button
-                  type="button"
-                  onClick={() => onPick(server)}
-                  className="flex w-full min-w-0 cursor-pointer items-start gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-muted"
-                >
-                  <preset.icon className="mt-0.5 size-4 shrink-0 text-[color:var(--card-accent,var(--primary))]" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium" title={preset.label}>{preset.label}</p>
-                    <p className="truncate text-xs text-muted-foreground" title={descriptionForServer(server)}>
-                      {descriptionForServer(server)}
+              <Card key={server.id} style={cardAccent(nodeAccent('mcp_tool'))} className="gap-0 px-3 py-2.5 transition-colors hover:bg-muted">
+                {confirmingDeleteId === server.id ? (
+                  <div className="space-y-2">
+                    <p className="text-xs text-muted-foreground">
+                      Delete <span className="font-mono break-words">{server.name}</span>? Its connection and saved credentials are
+                      removed. Servers used by an experiment cannot be deleted.
                     </p>
-                    {/* The registered id and tool count, monospaced -- the
-                        precise, technical identity behind the friendly label,
-                        so it's unambiguous which process is being wired in. */}
-                    <p className="truncate font-mono text-[11px] text-muted-foreground/70">
-                      {server.name} · {toolCount} {toolCount === 1 ? 'tool' : 'tools'}
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <Button variant="destructive" size="sm" disabled={deleteMutation.isPending} onClick={() => deleteMutation.mutate(server.id)}>
+                        {deleteMutation.isPending ? 'Deleting…' : 'Delete'}
+                      </Button>
+                      <Button variant="ghost" size="sm" disabled={deleteMutation.isPending} onClick={() => setConfirmingDeleteId(null)}>
+                        Cancel
+                      </Button>
+                    </div>
                   </div>
-                </button>
+                ) : (
+                  <div className="flex items-start gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onPick(server)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left text-sm"
+                    >
+                      <preset.icon className="mt-0.5 size-4 shrink-0 text-[color:var(--card-accent,var(--primary))]" />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium" title={preset.label}>{preset.label}</p>
+                        <p className="truncate text-xs text-muted-foreground" title={descriptionForServer(server)}>
+                          {descriptionForServer(server)}
+                        </p>
+                        {/* The registered id and tool count, monospaced -- the
+                            precise, technical identity behind the friendly label,
+                            so it's unambiguous which process is being wired in. */}
+                        <p className="truncate font-mono text-[11px] text-muted-foreground/70">
+                          {server.name} · {toolCount} {toolCount === 1 ? 'tool' : 'tools'}
+                        </p>
+                      </div>
+                    </button>
+                    {server.managed_by === 'built_in' ? (
+                      <Badge variant="outline" className="shrink-0">Built-in</Badge>
+                    ) : server.managed_by === 'knowledge' ? (
+                      <Badge variant="outline" className="shrink-0" title="Delete it from OKF Bundles or OKF Documents">Knowledge</Badge>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="shrink-0"
+                        aria-label={`Delete ${server.name}`}
+                        onClick={() => { deleteMutation.reset(); setConfirmingDeleteId(server.id) }}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                )}
               </Card>
             )
           })}
         </div>
+      )}
+
+      {deleteMutation.isError && (
+        <Alert variant="destructive" className="shrink-0">
+          <AlertTitle>Couldn’t delete this MCP server</AlertTitle>
+          <AlertDescription className="max-h-48 overflow-y-auto whitespace-pre-line break-words">
+            {deleteMutation.error.message}
+          </AlertDescription>
+          <AlertAction>
+            <Button variant="ghost" size="icon-sm" aria-label="Dismiss deletion error" onClick={() => deleteMutation.reset()}>
+              <X className="size-3.5" />
+            </Button>
+          </AlertAction>
+        </Alert>
       )}
     </div>
   )

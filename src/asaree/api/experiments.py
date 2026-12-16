@@ -20,6 +20,7 @@ from motoro.services import mcp_service
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
+from asaree.api.archived import reject_archived, require_archivable, require_deletable
 from asaree.deps import CurrentUser, DbSession
 from asaree.services.csv_export import replicates_that_ran, replicates_to_csv, result_rows_schema, result_rows_to_csv
 from asaree.services.datasets import get_dataset
@@ -43,6 +44,7 @@ from asaree.services.experiments import (
     create_untitled_experiment,
     delete_experiment,
     get_dataset_ids_by_experiment,
+    get_deletion_impact,
     get_experiment,
     get_experiment_by_name,
     get_experiment_dataset_ids,
@@ -135,7 +137,8 @@ class UpdateExperimentRequest(BaseModel):
     value, upserts-by-name into ``factors`` client-side, and PATCHes the
     whole dict back, same as how ``Protocol.graph`` is PATCHed.
     ``archived_at`` (a timestamp to archive, ``null`` to unarchive) is set by
-    the canvas menu's Archive/Unarchive action."""
+    the GUI's Archive/Restore action. Archiving is refused while runs are
+    active, and an archived experiment accepts no other change until restored."""
 
     name: str | None = None
     description: str | None = None
@@ -408,6 +411,12 @@ async def _get_owned_experiment(db: DbSession, experiment_id: uuid.UUID, user: C
     return experiment
 
 
+async def _get_editable_experiment(db: DbSession, experiment_id: uuid.UUID, user: CurrentUser) -> Any:
+    experiment = await _get_owned_experiment(db, experiment_id, user)
+    reject_archived(experiment)
+    return experiment
+
+
 async def _measurement_validation_graph(
     db: DbSession,
     *,
@@ -661,6 +670,10 @@ async def update_experiment_endpoint(
     experiment = await _get_owned_experiment(db, experiment_id, user)
     fields = body.model_dump(exclude_unset=True)
     validation_protocol_id = fields.pop("measurement_validation_protocol_id", None)
+    if fields.get("archived_at", experiment.archived_at) is not None and set(fields) - {"archived_at"}:
+        reject_archived(experiment)
+    if fields.get("archived_at") is not None and experiment.archived_at is None:
+        await require_archivable(db, experiment_id)
     if "design_spec" in fields:
         try:
             fields["design_spec"] = normalize_design_spec(fields["design_spec"], validate_metrics=True)
@@ -709,13 +722,18 @@ async def update_experiment_endpoint(
         await sync_protocol_names_to_experiment(
             db, experiment_id=experiment_id, experiment_name=experiment.name, owner_id=user.id
         )
-    return _experiment_response(experiment, await get_experiment_dataset_ids(db, experiment_id))
+    response = _experiment_response(experiment, await get_experiment_dataset_ids(db, experiment_id))
+    if "archived_at" in fields:
+        # Before answering: the list is refetched straight away, and must show
+        # the experiment in its new tab.
+        await db.commit()
+    return response
 
 
 @router.post("/{experiment_id}/lock", response_model=ExperimentResponse)
 async def lock_experiment_endpoint(experiment_id: uuid.UUID, user: CurrentUser, db: DbSession) -> ExperimentResponse:
     """Record the published canvas/design snapshot that is approved to run."""
-    experiment = await _get_owned_experiment(db, experiment_id, user)
+    experiment = await _get_editable_experiment(db, experiment_id, user)
     protocols = await list_protocols(db, owner_id=user.id, experiment_id=experiment_id)
     published_revision_id: uuid.UUID | None = None
     published_graph: dict[str, Any] | None = None
@@ -751,7 +769,7 @@ async def lock_experiment_endpoint(experiment_id: uuid.UUID, user: CurrentUser, 
 
 @router.post("/{experiment_id}/unlock", response_model=ExperimentResponse)
 async def unlock_experiment_endpoint(experiment_id: uuid.UUID, user: CurrentUser, db: DbSession) -> ExperimentResponse:
-    experiment = await _get_owned_experiment(db, experiment_id, user)
+    experiment = await _get_editable_experiment(db, experiment_id, user)
     experiment = await update_experiment(
         db,
         experiment_id,
@@ -766,10 +784,36 @@ async def unlock_experiment_endpoint(experiment_id: uuid.UUID, user: CurrentUser
     return _experiment_response(experiment, await get_experiment_dataset_ids(db, experiment_id))
 
 
+class DeletionImpactResponse(BaseModel):
+    version_count: int
+    run_count: int
+    # Replicates and dataset rows with recorded scores.
+    result_count: int
+
+
+@router.get("/{experiment_id}/deletion-impact", response_model=DeletionImpactResponse)
+async def get_deletion_impact_endpoint(
+    experiment_id: uuid.UUID, user: CurrentUser, db: DbSession
+) -> DeletionImpactResponse:
+    """What permanently deleting this experiment would destroy."""
+    await _get_owned_experiment(db, experiment_id, user)
+    return DeletionImpactResponse(**await get_deletion_impact(db, experiment_id))
+
+
 @router.delete("/{experiment_id}", status_code=204)
 async def delete_experiment_endpoint(experiment_id: uuid.UUID, user: CurrentUser, db: DbSession) -> None:
+    """Permanently delete an archived experiment: its canvas, published versions,
+    runs, results, agents and workspace files. Shared library items it used
+    (datasets, skills, personas, knowledge, connections) are kept.
+
+    409 unless it is archived and has no active runs. Agent history and files
+    are removed shortly afterwards by the result worker."""
     await _get_owned_experiment(db, experiment_id, user)
+    await require_deletable(db, experiment_id)
     await delete_experiment(db, experiment_id)
+    # Before answering, so a list refetched straight away no longer has it and
+    # a constraint checked at commit is reported rather than lost.
+    await db.commit()
 
 
 @router.post("/{experiment_id}/generate-design", response_model=list[ReplicateResponse])
@@ -792,7 +836,7 @@ async def generate_design_endpoint(
     ``include_replicates=false`` answers 204 instead of listing every replicate:
     the canvas re-reads what it needs, and a 15,786-replicate list is megabytes
     nobody looks at. The SDK keeps the default, which returns the list."""
-    experiment = await _get_owned_experiment(db, experiment_id, user)
+    experiment = await _get_editable_experiment(db, experiment_id, user)
     if body is not None:
         fields = body.model_dump(exclude_unset=True)
         validation_protocol_id = fields.pop("measurement_validation_protocol_id", None)
@@ -917,7 +961,7 @@ async def delete_design_revision_endpoint(
     deleting it would leave the experiment with no design at all. 404 if the
     revision belongs to a different experiment, so a revision id from one
     experiment can't be used to delete through another."""
-    await _get_owned_experiment(db, experiment_id, user)
+    await _get_editable_experiment(db, experiment_id, user)
     revision = await get_revision(db, revision_id)
     if revision is None or revision.experiment_id != experiment_id:
         raise HTTPException(status_code=404, detail="No such design revision")
@@ -1202,7 +1246,7 @@ async def upsert_replicate_endpoint(
     user: CurrentUser,
     db: DbSession,
 ) -> ReplicateResponse:
-    experiment = await _get_owned_experiment(db, experiment_id, user)
+    experiment = await _get_editable_experiment(db, experiment_id, user)
     # This endpoint edits the current replicate projection. If its only run is
     # against an older canvas, that record is immutable history; users must
     # create a new attempt before recording new values.
@@ -1319,7 +1363,7 @@ async def create_artifact_endpoint(
     run -- an ``analyze`` snapshot, a CSV export, or anything else -- create-
     once/append-style, never an upsert target the way a cell is (see
     ExperimentArtifact's own docstring)."""
-    await _get_owned_experiment(db, experiment_id, user)
+    await _get_editable_experiment(db, experiment_id, user)
     artifact = await create_artifact(
         db, experiment_id=experiment_id, name=body.name, kind=body.kind, content=body.content
     )
@@ -1348,7 +1392,7 @@ async def get_artifact_endpoint(
 async def delete_artifact_endpoint(
     experiment_id: uuid.UUID, artifact_id: uuid.UUID, user: CurrentUser, db: DbSession
 ) -> None:
-    await _get_owned_experiment(db, experiment_id, user)
+    await _get_editable_experiment(db, experiment_id, user)
     artifact = await get_artifact(db, experiment_id=experiment_id, artifact_id=artifact_id)
     if artifact is None:
         raise HTTPException(status_code=404, detail="No such artifact")

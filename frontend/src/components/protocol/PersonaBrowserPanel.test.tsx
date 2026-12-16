@@ -20,7 +20,7 @@ function setup() {
   return pick
 }
 
-const confirmButton = () => screen.getByRole('button', { name: 'Add persona node' })
+const confirmButton = () => screen.getByRole('button', { name: /^(Add persona node|Combine \d+ into one node)$/ })
 
 async function deleteSavedPersona() {
   fireEvent.click(screen.getByRole('button', { name: 'Create / manage personas' }))
@@ -42,7 +42,7 @@ it('clears a deleted selection and prevents adding an empty node', async () => {
   await deleteSavedPersona()
   expect(confirmButton()).toBeDisabled()
   expect(screen.getByRole('button', { name: 'Clear' })).toBeDisabled()
-  expect(screen.getByText('Select one or more personas or traits to combine into a node.')).toBeInTheDocument()
+  expect(screen.getByText('Nothing selected yet')).toBeInTheDocument()
   fireEvent.click(confirmButton())
   expect(pick).not.toHaveBeenCalled()
 })
@@ -57,7 +57,7 @@ it('removes deleted entries from the count and preserves the remaining selection
   fireEvent.click(screen.getByRole('button', { name: /Low Agreeableness/ }))
   fireEvent.click(screen.getByRole('button', { name: /High Openness/ }))
   await deleteSavedPersona()
-  expect(screen.getByText(/2 selected .* Low Agreeableness \+ High Openness/)).toBeInTheDocument()
+  expect(screen.getByText('1. Low Agreeableness + 2. High Openness')).toBeInTheDocument()
   expect(within(screen.getByRole('button', { name: /Low Agreeableness/ })).getByLabelText('Selected 1')).toBeInTheDocument()
   expect(within(screen.getByRole('button', { name: /High Openness/ })).getByLabelText('Selected 2')).toBeInTheDocument()
   fireEvent.click(confirmButton())
@@ -104,7 +104,8 @@ it('combines several selections into one node in click order, with no cap', asyn
   fireEvent.click(screen.getByRole('button', { name: /Low Agreeableness/ }))
   expect(screen.getByRole('button', { name: /High Openness/ })).toHaveTextContent('1')
   expect(screen.getByRole('button', { name: /Low Agreeableness/ })).toHaveTextContent('2')
-  expect(screen.getByText(/2 selected .* High Openness \+ Low Agreeableness/)).toBeInTheDocument()
+  expect(screen.getByText('1. High Openness + 2. Low Agreeableness')).toBeInTheDocument()
+  expect(confirmButton()).toHaveTextContent('Combine 2 into one node')
   fireEvent.click(confirmButton())
   expect(pick).toHaveBeenCalledWith(expect.objectContaining({
     persona_ids: ['05-high-openness', '12-low-agreeableness'],
@@ -163,4 +164,18 @@ it('keeps built-ins and upload available if the saved library fails', async () =
   fireEvent.click(screen.getByRole('button', { name: /^Baseline/ }))
   fireEvent.click(confirmButton())
   expect(pick).toHaveBeenCalledWith(expect.objectContaining({ persona_text: '', persona_ids: ['00-baseline'] }))
+})
+
+it('keeps the combining instructions visible and numbers tiles only when several are selected', async () => {
+  vi.spyOn(personasApi, 'list').mockResolvedValue([])
+  setup()
+  const instructions = screen.getByText(/select several to combine/)
+  expect(screen.getByRole('button', { name: /^Baseline/ })).toHaveTextContent('Can’t be combined')
+  fireEvent.click(screen.getByRole('button', { name: /High Openness/ }))
+  expect(confirmButton()).toHaveTextContent('Add persona node')
+  expect(screen.queryByLabelText('Selected 1')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /Analyst/ }))
+  expect(screen.getByLabelText('Selected 1')).toBeInTheDocument()
+  expect(screen.getByLabelText('Selected 2')).toBeInTheDocument()
+  expect(instructions).toBeInTheDocument()
 })

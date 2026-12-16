@@ -61,6 +61,7 @@ async def test_experiment_update_rejects_a_new_unvalidated_producer_before_persi
         measurement_plan={"metrics": [], "producers": [], "inputs": []},
         locked_measurement_plan=None,
         locked_at=None,
+        archived_at=None,
         task_brief=None,
     )
 

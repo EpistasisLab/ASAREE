@@ -43,12 +43,14 @@ class ResultJobMember(Base):
 
     job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("result_jobs.id", ondelete="CASCADE"), primary_key=True)
     replicate_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("factorial_replicate_results.id", ondelete="CASCADE"), primary_key=True
+        ForeignKey("factorial_replicate_results.id", ondelete="CASCADE"), primary_key=True, index=True
     )
     row_index: Mapped[int] = mapped_column(BigInteger, primary_key=True, default=-1)
     slot_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     expected_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     processed: Mapped[bool] = mapped_column(default=False)
-    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("protocol_runs.id", ondelete="SET NULL"), nullable=True)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("protocol_runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     # Redis delivery is retried until the authoritative run has left pending.
     delivered: Mapped[bool] = mapped_column(default=False)

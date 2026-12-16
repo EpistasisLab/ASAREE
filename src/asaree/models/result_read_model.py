@@ -51,6 +51,7 @@ class ResultCellRollup(Base):
         UUID(as_uuid=True),
         ForeignKey("factorial_cells.id", ondelete="CASCADE"),
         primary_key=True,
+        index=True,
     )
     generation: Mapped[int] = mapped_column(BigInteger)
     data: Mapped[dict[str, Any]] = mapped_column(JSONB)
@@ -70,6 +71,7 @@ class ResultCellMetric(Base):
         UUID(as_uuid=True),
         ForeignKey("factorial_cells.id", ondelete="CASCADE"),
         primary_key=True,
+        index=True,
     )
     value: Mapped[float | None] = mapped_column(Float, nullable=True)
     generation: Mapped[int] = mapped_column(BigInteger)

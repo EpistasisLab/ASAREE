@@ -33,7 +33,7 @@ async def test_edit_preserves_snapshot_and_unspecified_annotation(monkeypatch):
     )
     user = SimpleNamespace(id=uuid.uuid4())
     db = SimpleNamespace(flush=AsyncMock())
-    owned = AsyncMock()
+    owned = AsyncMock(return_value=SimpleNamespace(experiment_id=None))
     monkeypatch.setattr("asaree.api.protocols._get_owned_protocol", owned)
     monkeypatch.setattr("asaree.api.protocols.get_revision", AsyncMock(return_value=revision))
     monkeypatch.setattr("asaree.api.protocols._version_run_counts", AsyncMock(return_value={revision_id: (4, 2)}))
@@ -51,7 +51,9 @@ async def test_edit_preserves_snapshot_and_unspecified_annotation(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_edit_rejects_revision_from_another_protocol(monkeypatch):
-    monkeypatch.setattr("asaree.api.protocols._get_owned_protocol", AsyncMock())
+    monkeypatch.setattr(
+        "asaree.api.protocols._get_owned_protocol", AsyncMock(return_value=SimpleNamespace(experiment_id=None)),
+    )
     monkeypatch.setattr(
         "asaree.api.protocols.get_revision", AsyncMock(return_value=SimpleNamespace(protocol_id=uuid.uuid4())),
     )

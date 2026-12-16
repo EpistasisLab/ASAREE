@@ -25,6 +25,7 @@ from asaree.models.factorial_row_result import FactorialRowResult
 from asaree.models.protocol import Protocol
 from asaree.models.protocol_revision import ProtocolRevision
 from asaree.models.protocol_run import ProtocolRun
+from asaree.models.result_job import ResultJob
 from asaree.services.design_revisions import get_current_revision
 from asaree.services.experiment_versions import version_design_spec, version_measurement_plan
 from asaree.services.factorial_cells import get_replicate, list_replicates
@@ -394,6 +395,26 @@ async def create_test_run(
             await db.delete(previous)
     await db.flush()
     return run
+
+
+async def has_active_runs(db: AsyncSession, experiment_id: uuid.UUID) -> bool:
+    """Whether anything is running, or confirmed to run, for this experiment.
+
+    Includes Test Runs and single-node previews, since they cost money too. A
+    confirmed batch counts before its worker has created every run; a batch
+    preview nobody confirmed does not."""
+    active_run = (
+        select(ProtocolRun.id)
+        .join(Protocol, ProtocolRun.protocol_id == Protocol.id)
+        .where(
+            Protocol.experiment_id == experiment_id,
+            ProtocolRun.status.not_in(TERMINAL_PROTOCOL_RUN_STATUSES),
+        )
+    )
+    confirmed_batch = select(ResultJob.id).where(
+        ResultJob.experiment_id == experiment_id, ResultJob.kind == "plan", ResultJob.status == "queued"
+    )
+    return bool(await db.scalar(select(or_(active_run.exists(), confirmed_batch.exists()))))
 
 
 async def get_protocol_run(db: AsyncSession, protocol_run_id: uuid.UUID) -> ProtocolRun | None:

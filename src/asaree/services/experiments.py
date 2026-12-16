@@ -7,12 +7,22 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import Text, cast, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from asaree.models.dataset_workspace_event import DatasetWorkspaceEvent
 from asaree.models.experiment import ResearchExperiment
+from asaree.models.experiment_cleanup import ExperimentCleanup
 from asaree.models.experiment_dataset import ExperimentDataset
+from asaree.models.experiment_design_revision import ExperimentDesignRevision
+from asaree.models.factorial_cell import FactorialCell
+from asaree.models.factorial_replicate_result import FactorialReplicateResult
+from asaree.models.factorial_row_result import FactorialRowResult
+from asaree.models.protocol import Protocol
+from asaree.models.protocol_revision import ProtocolRevision
+from asaree.models.protocol_run import ProtocolRun
+from asaree.models.result_job import ResultJob
 from asaree.services.measurement_engine import normalize_measurement_plan
 from asaree.services.metrics import (
     applied_metric_recommendations,
@@ -205,7 +215,7 @@ async def update_experiment(
     experiment created with a placeholder name straight from the GUI,
     ``design_spec`` (a full replacement, not a merge) from the protocol
     canvas's factor-binding UI, or ``archived_at`` (a timestamp to archive,
-    ``None`` to unarchive) from the canvas menu's Archive/Unarchive action.
+    ``None`` to unarchive) from the GUI's Archive/Restore action.
     Same allow-listed setattr idiom as ``services.protocols.update_protocol``.
 
     Datasets are NOT settable here -- they're join-table rows now, not a
@@ -336,11 +346,97 @@ async def list_experiments(
     return (await db.execute(query)).scalars().all()
 
 
+async def get_deletion_impact(db: AsyncSession, experiment_id: uuid.UUID) -> dict[str, int]:
+    """What deleting this experiment would destroy, for the person confirming it."""
+
+    def scored(column: Any) -> Any:
+        return (func.jsonb_typeof(column) == "object") & (column != {})
+
+    protocols = select(Protocol.id).where(Protocol.experiment_id == experiment_id)
+    replicates = (
+        select(func.count())
+        .select_from(FactorialReplicateResult)
+        .join(FactorialCell, FactorialReplicateResult.cell_id == FactorialCell.id)
+        .where(FactorialCell.experiment_id == experiment_id)
+    )
+    counts = (
+        await db.execute(
+            select(
+                select(func.count())
+                .select_from(ProtocolRevision)
+                .where(ProtocolRevision.protocol_id.in_(protocols))
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(ProtocolRun)
+                .where(ProtocolRun.protocol_id.in_(protocols))
+                .scalar_subquery(),
+                replicates.where(scored(FactorialReplicateResult.metric_values)).scalar_subquery(),
+                replicates.join(
+                    FactorialRowResult, FactorialRowResult.replicate_result_id == FactorialReplicateResult.id
+                )
+                .where(scored(FactorialRowResult.metric_values))
+                .scalar_subquery(),
+            )
+        )
+    ).one()
+    return {"version_count": counts[0], "run_count": counts[1], "result_count": counts[2] + counts[3]}
+
+
 async def delete_experiment(db: AsyncSession, experiment_id: uuid.UUID) -> bool:
-    """Delete the experiment, cascading to every cell result FK'd to it."""
+    """Permanently delete the experiment with its canvas, versions, runs and results.
+
+    Datasets, skills, personas, knowledge and connections are shared library
+    items and stay. Agents and files can't join this transaction, so it records
+    them for ``services.experiment_cleanup`` to remove once it commits.
+
+    Callers make sure nothing is running first (``api.archived.require_deletable``).
+    """
     experiment = await get_experiment(db, experiment_id)
     if experiment is None:
         return False
-    await db.delete(experiment)
-    await db.flush()
+    protocol_ids = list((await db.scalars(select(Protocol.id).where(Protocol.experiment_id == experiment_id))).all())
+    run_ids = list((await db.scalars(select(ProtocolRun.id).where(ProtocolRun.protocol_id.in_(protocol_ids)))).all())
+    export_job_ids = await db.scalars(
+        select(ResultJob.id).where(ResultJob.experiment_id == experiment_id, ResultJob.kind == "export")
+    )
+    db.add(
+        ExperimentCleanup(
+            experiment_id=experiment_id,
+            owner_id=experiment.owner_id,
+            targets={
+                "protocol_ids": [str(identifier) for identifier in protocol_ids],
+                "run_ids": [str(identifier) for identifier in run_ids],
+                "export_job_ids": [str(identifier) for identifier in export_job_ids],
+            },
+        )
+    )
+    # Workspace ids are "{experiment}/{cell}" or "_protocol_runs/{run}/{agent}".
+    workspace_root = func.split_part(DatasetWorkspaceEvent.workspace_id, "/", 1)
+    await db.execute(
+        delete(DatasetWorkspaceEvent).where(
+            or_(
+                workspace_root == str(experiment_id),
+                (workspace_root == "_protocol_runs")
+                & func.split_part(DatasetWorkspaceEvent.workspace_id, "/", 2).in_(
+                    select(cast(ProtocolRun.id, Text)).where(ProtocolRun.protocol_id.in_(protocol_ids))
+                ),
+            )
+        )
+    )
+    # A canvas since moved to another experiment keeps its versions, but they
+    # can no longer point at the designs deleted here.
+    await db.execute(
+        update(ProtocolRevision)
+        .where(
+            ProtocolRevision.design_revision_id.in_(
+                select(ExperimentDesignRevision.id).where(ExperimentDesignRevision.experiment_id == experiment_id)
+            ),
+            ProtocolRevision.protocol_id.not_in(protocol_ids),
+        )
+        .values(design_revision_id=None)
+    )
+    # The canvas goes first: it owns the runs and versions, and the experiment's
+    # own cascade only detaches it.
+    await db.execute(delete(Protocol).where(Protocol.id.in_(protocol_ids)))
+    await db.execute(delete(ResearchExperiment).where(ResearchExperiment.id == experiment_id))
     return True

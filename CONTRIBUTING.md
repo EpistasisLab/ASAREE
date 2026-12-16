@@ -145,10 +145,11 @@ effort handling for Azure-hosted Claude. Motoro `v0.16.0` added native
 transaction-aware resource registration from
 [Motoro PR #26](https://github.com/EpistasisLab/motoro/pull/26). Manual creation
 and experiment imports share registration implementations while imports can own
-their transactions and defer connections. ASAREE pins Motoro `v0.18.0`
-(`35c2b22289b443d2c6892153c1c1a1c5a8962589`), which supports Memory across execution
-patterns and provides trace activity flags. The installed-revision regression check
-verifies both the release tag and its resolved commit.
+their transactions and defer connections. Motoro `v0.18.0` added Memory across
+execution patterns and trace activity flags. ASAREE pins Motoro `v0.19.0`
+(`969889ccbd8d0748a6050fb94e2fe90ac24c4024`), which adds the permanent agent
+deletion used when an experiment is deleted. The installed-revision regression
+check verifies both the release tag and its resolved commit.
 For future integrations, **release Motoro first**
 and complete this sequence before ASAREE's
 production release:

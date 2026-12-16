@@ -36,6 +36,9 @@ export interface McpServer {
     stdio_env_names: string[]
   }
   credential_management_allowed: boolean
+  // Only 'user' servers can be deleted from the MCP Servers list: built-ins ship
+  // with ASAREE, and 'knowledge' ones go with their OKF bundle or document.
+  managed_by: 'built_in' | 'knowledge' | 'user'
   created_at: string
 }
 

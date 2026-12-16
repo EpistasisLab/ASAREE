@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import type { Edge, Node } from '@xyflow/react'
-import { Archive, ArchiveRestore, Download, Lock, LockOpen, MoreVertical, Pencil, Text } from 'lucide-react'
+import { Archive, Download, Lock, LockOpen, MoreVertical, Pencil, Text } from 'lucide-react'
 import { experimentsApi, protocolsApi } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -145,11 +145,11 @@ function EditDescriptionDialog({
 // "experiments instead of workflows" framing), and on the PROTOCOL's own
 // published package for Download. Importing always creates a separate experiment from the
 // global Create menu, so a canvas can never be changed by accident here.
-// Deliberately no Delete here (or anywhere in the GUI) -- Archive is the
-// only lifecycle-destructive action end users get, so a misclick can't
-// silently lose an experiment's runs/cells. DELETE /experiments/{id} still
-// exists on the backend/SDK for scripted cleanup; experimentsApi.remove is
-// intentionally unused by any GUI surface.
+// No Restore here: archived experiments open read-only without this menu, and
+// ProtocolCanvasPage shows its own Restore button.
+// Deliberately no Delete here: permanent deletion is a second step, offered only
+// for archived experiments on the Experiments page, so one misclick on a canvas
+// can't lose an experiment's runs.
 export function ProtocolCanvasMenu({
   protocolId,
   experimentId,
@@ -176,13 +176,24 @@ export function ProtocolCanvasMenu({
   })
   const experiment = experimentQuery.data
 
+  async function saveLiveGraph() {
+    const liveGraph = toPersistedGraph(nodes, edges)
+    const current = await protocolsApi.get(protocolId)
+    return JSON.stringify(current.graph) === JSON.stringify(liveGraph)
+      ? current
+      : protocolsApi.update(protocolId, { graph: liveGraph })
+  }
+
   const archiveMutation = useMutation({
-    mutationFn: (archive: boolean) =>
-      experimentsApi.update(experimentId!, { archived_at: archive ? new Date().toISOString() : null }),
-    onSuccess: (_data, archive) => {
+    mutationFn: async () => {
+      // Edits still waiting on autosave would be rejected once archived.
+      if (!experiment?.locked_at) await saveLiveGraph()
+      return experimentsApi.update(experimentId!, { archived_at: new Date().toISOString() })
+    },
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
       queryClient.invalidateQueries({ queryKey: ['experiments'] })
-      if (archive) navigate('/experiments')
+      navigate('/experiments')
     },
   })
   const lockMutation = useMutation({
@@ -193,12 +204,7 @@ export function ProtocolCanvasMenu({
       // what is visibly on screen even when the user clicks it inside that
       // quiet window, so compare the live graph to the server draft, save it
       // if needed, then publish that exact draft as the lock's revision.
-      const liveGraph = toPersistedGraph(nodes, edges)
-      const current = await protocolsApi.get(protocolId)
-      let publishable = current
-      if (JSON.stringify(current.graph) !== JSON.stringify(liveGraph)) {
-        publishable = await protocolsApi.update(protocolId, { graph: liveGraph })
-      }
+      let publishable = await saveLiveGraph()
       if (publishable.has_unpublished_changes) {
         publishable = await protocolsApi.publish(protocolId)
       }
@@ -212,7 +218,6 @@ export function ProtocolCanvasMenu({
     },
   })
 
-  const isArchived = !!experiment?.archived_at
   const isLocked = !!experiment?.locked_at
 
   // Keep the shared export controller mounted after the dropdown closes.
@@ -237,10 +242,10 @@ export function ProtocolCanvasMenu({
           <DropdownMenuSeparator />
           <DropdownMenuItem
             disabled={!experimentId || archiveMutation.isPending}
-            onClick={() => archiveMutation.mutate(!isArchived)}
+            onClick={() => archiveMutation.mutate()}
           >
-            {isArchived ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}
-            {isArchived ? 'Unarchive' : 'Archive'}
+            <Archive className="size-4" />
+            Archive
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={busy} onClick={download}>
@@ -265,6 +270,17 @@ export function ProtocolCanvasMenu({
             experimentId={experimentId}
             currentDescription={experiment.description}
           />
+          <Dialog open={archiveMutation.isError} onOpenChange={(open) => { if (!open) archiveMutation.reset() }}>
+            <DialogContent className="sm:max-w-md">
+              <DialogHeader>
+                <DialogTitle>Could not archive this experiment</DialogTitle>
+              </DialogHeader>
+              <p role="alert" className="text-sm text-muted-foreground">{archiveMutation.error?.message}</p>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => archiveMutation.reset()}>Close</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
           <Dialog open={lockConfirmOpen} onOpenChange={setLockConfirmOpen}>
             <DialogContent className="sm:max-w-md">
               <DialogHeader>

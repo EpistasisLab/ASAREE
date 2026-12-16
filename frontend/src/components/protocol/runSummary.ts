@@ -28,7 +28,7 @@ const MODEL_NODE_TYPES = new Set([
 // server name off any of them identically.
 const MCP_TOOL_NODE_TYPES = ['mcp_tool', 'mcp_scikit_learn', 'mcp_client_tool']
 // "llm" and "resource" are the pre-rename spellings of "model" and "dataset"
-// (see migrateLegacyHandles in ProtocolCanvas.tsx) -- kept here, as in that
+// (see migrateLegacyHandles in lib/legacyGraph.ts) -- kept here, as in that
 // file's CONNECTOR_HANDLES, so this stays a question of "is this a connector
 // edge at all" rather than one that silently answers no for a graph that
 // hasn't been normalised yet.

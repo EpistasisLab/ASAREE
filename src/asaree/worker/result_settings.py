@@ -10,6 +10,7 @@ from arq.cron import cron
 from motoro.config import configure
 
 from asaree.config import get_settings
+from asaree.services.experiment_cleanup import clean_deleted_experiments
 from asaree.services.package_imports import execute_package_import, relay_imports
 from asaree.services.result_exports import execute_result_export, relay_exports
 from asaree.services.result_jobs import drain_result_commands
@@ -32,6 +33,7 @@ class ResultWorkerSettings:
         cron(refresh_result_summaries, second=set(range(0, 60, 5))),
         cron(relay_exports, second=set(range(0, 60, 5))),
         cron(relay_imports, second=set(range(0, 60, 5))),
+        cron(clean_deleted_experiments, second={10, 40}),
     ]
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     queue_name = "arq:results"

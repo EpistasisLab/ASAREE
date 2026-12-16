@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query
@@ -44,8 +44,10 @@ from motoro.services.mcp_service import (
 from pydantic import BaseModel, Field
 
 from asaree.config import get_settings
-from asaree.deps import CurrentUser
+from asaree.deps import CurrentUser, DbSession
+from asaree.services import okf_bundles, okf_documents
 from asaree.services.import_visibility import active_resources, resource_active
+from asaree.services.mcp_server_usage import McpServerInUseError, require_unused
 
 router = APIRouter(prefix="/mcp-servers", tags=["mcp-servers"])
 
@@ -123,7 +125,18 @@ class ServerResponse(BaseModel):
     capabilities: dict[str, Any] | None
     authentication: AuthenticationStatusResponse
     credential_management_allowed: bool
+    # Who looks after the row, which decides where (and whether) it can be deleted:
+    # the deployment, the OKF bundle/document it serves, or the user who added it.
+    managed_by: Literal["built_in", "knowledge", "user"]
     created_at: datetime
+
+
+def _managed_by(config: Any) -> Literal["built_in", "knowledge", "user"]:
+    if config.is_system:
+        return "built_in"
+    if okf_bundles.is_bundle_server(config) or okf_documents.is_document_server(config):
+        return "knowledge"
+    return "user"
 
 
 async def _capabilities_with_tool_annotations(config: Any, *, refresh: bool = False) -> dict[str, Any] | None:
@@ -192,6 +205,7 @@ async def _to_response(
             stdio_env_names=list(auth.stdio_env_names),
         ),
         credential_management_allowed=viewer_id is not None and config.owner_id == viewer_id,
+        managed_by=_managed_by(config),
         created_at=config.created_at,
     )
 
@@ -347,11 +361,25 @@ async def clear_credentials_endpoint(
 
 
 @router.delete("/{server_id}", status_code=204)
-async def delete_server_endpoint(server_id: uuid.UUID, user: CurrentUser) -> None:
+async def delete_server_endpoint(server_id: uuid.UUID, user: CurrentUser, db: DbSession) -> None:
+    """Forget a server the caller added, with its stored credentials.
+
+    404 for a built-in server, which isn't any one user's to remove. 409 while an
+    experiment uses it, or when it serves uploaded knowledge: that is deleted
+    through ``/okf``, which removes the files along with the registration."""
     existing = await mcp_service.get_server(server_id)
     if (existing is None or existing.owner_id != user.id or not _readable(existing, user)
         or not await resource_active(server_id)):
         raise HTTPException(status_code=404, detail="No such server")
+    if _managed_by(existing) == "knowledge":
+        raise HTTPException(
+            status_code=409,
+            detail="This server belongs to uploaded knowledge. Delete the OKF bundle or document instead.",
+        )
+    try:
+        await require_unused(db, server_id=server_id, name=existing.name, owner_id=user.id)
+    except McpServerInUseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     await mcp_service.delete_server(server_id)
 
 

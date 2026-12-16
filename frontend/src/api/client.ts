@@ -525,9 +525,7 @@ export const runsApi = {
 }
 
 export const mcpServersApi = {
-  // Only the caller's own registered servers -- matches GET /mcp-servers'
-  // existing scope (system servers like asaree-workspace aren't listed here
-  // either; not something the MCP Tool node picker widens).
+  // The caller's own registered servers plus the deployment's built-in ones.
   list: () => request<McpServer[]>('/mcp-servers'),
   get: (id: string) => request<McpServer>(`/mcp-servers/${id}`),
   // Registers a connection the user typed in themselves -- backs the MCP
@@ -547,6 +545,7 @@ export const mcpServersApi = {
   // Re-dials and re-discovers tools. The repair path for a server registered
   // while it happened to be down.
   reconnect: (id: string) => request<McpServer>(`/mcp-servers/${id}/reconnect`, { method: 'POST' }),
+  // 409, naming the experiments, while a canvas or published version uses it.
   remove: (id: string) => request<void>(`/mcp-servers/${id}`, { method: 'DELETE' }),
 }
 

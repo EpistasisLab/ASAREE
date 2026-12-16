@@ -13,6 +13,7 @@ from motoro.models import database as core_database
 from motoro.runner import create_agent, create_run, delete_agent, get_agent, get_run
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from test_experiment_archive import Context, context  # noqa: F401 -- shared fixture
 
 from asaree.models.dataset import RegisteredDataset
 from asaree.models.dataset_workspace_event import DatasetWorkspaceEvent, WorkspaceEventType
@@ -29,7 +30,6 @@ from asaree.models.result_job import ResultJob
 from asaree.services import experiment_cleanup
 from asaree.services.experiments import create_experiment
 from asaree.services.protocols import create_protocol
-from tests.test_experiment_archive import Context, context  # noqa: F401 -- shared fixture
 
 
 async def _populate(context: Context) -> SimpleNamespace:  # noqa: F811

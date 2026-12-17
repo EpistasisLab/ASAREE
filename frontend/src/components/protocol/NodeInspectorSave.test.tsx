@@ -1,5 +1,4 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createRef } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
@@ -16,7 +15,7 @@ import {
   type ProtocolGraph,
   type ProtocolNode,
 } from '@/types/protocols'
-import { ProtocolCanvas, type ProtocolCanvasHandle } from './ProtocolCanvas'
+import { ProtocolCanvas } from './ProtocolCanvas'
 import { AUTOSAVE_DELAY_MS } from './useGraphPersistence'
 
 vi.mock('./PythonCodeEditor', () => ({
@@ -43,13 +42,12 @@ const gate = (): ProtocolNode => ({ id: 'gate', type: 'critic_gate', position: {
 
 function renderCanvas(nodes: ProtocolNode[], { experimentId = null, locked = false }: { experimentId?: string | null; locked?: boolean } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const canvasRef = createRef<ProtocolCanvasHandle>()
   const graph: ProtocolGraph = { nodes, edges: [] }
   const ui = (experimentLocked: boolean) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ReactFlowProvider>
-          <ProtocolCanvas ref={canvasRef} protocolId="protocol-1" experimentId={experimentId} initialGraph={graph}
+          <ProtocolCanvas protocolId="protocol-1" experimentId={experimentId} initialGraph={graph}
             hasUnpublishedChanges={false} publishedRevision={null} experimentLocked={experimentLocked} />
         </ReactFlowProvider>
       </MemoryRouter>
@@ -58,7 +56,6 @@ function renderCanvas(nodes: ProtocolNode[], { experimentId = null, locked = fal
   const result = render(ui(locked))
   return {
     ...result,
-    canvasRef,
     setLocked: (next: boolean) => result.rerender(ui(next)),
     liveConfig: (id: string) => client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))!
       .nodes.find((node) => node.id === id)!.data.config as Record<string, unknown>,
@@ -70,6 +67,8 @@ const goal = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Rev
 const editGoal = (value: string) => fireEvent.change(goal(), { target: { value } })
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
 const settle = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms))
+// The node toolbar's own switch: a canvas edit, made outside any inspector.
+const editCanvas = () => fireEvent.click(screen.getByTestId('rf__node-gate').querySelector('button[aria-label="Deactivate"]')!)
 const inspectorClosed = () => expect(screen.queryByRole('textbox', { name: 'Review instructions' })).not.toBeInTheDocument()
 
 describe('node inspector Save and Cancel', () => {
@@ -157,8 +156,8 @@ describe('node inspector Save and Cancel', () => {
 
   it('queues Save behind an autosave already in flight', async () => {
     const calls = deferredUpdates()
-    const { canvasRef } = renderCanvas([gate()])
-    act(() => canvasRef.current!.bindFactor('gate', 'config.enabled', 'Critic on'))
+    renderCanvas([gate()])
+    editCanvas()
     await settle(AUTOSAVE_DELAY_MS)
     expect(calls).toHaveLength(1)
     open('gate')
@@ -170,23 +169,23 @@ describe('node inspector Save and Cancel', () => {
     await settle()
     expect(calls).toHaveLength(2)
     expect(calls[1].graph.nodes[0].data).toMatchObject({
-      config: { goal: 'After autosave' }, factor_bindings: { 'config.enabled': 'Critic on' },
+      config: { goal: 'After autosave', enabled: false },
     })
   })
 
   it('does not let a canvas change made during Save put the old node back', async () => {
     const calls = deferredUpdates()
-    const { canvasRef } = renderCanvas([gate()])
+    renderCanvas([gate()])
     open('gate')
     editGoal('Saved')
     click('Save')
-    act(() => canvasRef.current!.bindFactor('gate', 'config.enabled', 'Critic on'))
+    editCanvas()
     await settle(AUTOSAVE_DELAY_MS)
     calls[0].succeed()
     await settle(AUTOSAVE_DELAY_MS)
     expect(calls).toHaveLength(2)
     expect(calls[1].graph.nodes[0].data).toMatchObject({
-      config: { goal: 'Saved' }, factor_bindings: { 'config.enabled': 'Critic on' },
+      config: { goal: 'Saved', enabled: false },
     })
   })
 

@@ -1,6 +1,7 @@
 import { FactorNameInput } from './FactorNameInput'
 import { factorRecipients, factorScopeLabel } from '@/lib/sharedFactors'
 import { useState } from 'react'
+import { useExplicitSave } from './useExplicitSave'
 import { ArrowDown, ArrowUp, Plus, Split, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -44,9 +45,7 @@ export function PatternFactorDialog({ patternNodeId, graph, nodeLabel, factors, 
     const name = computeFactorName(nodeLabel, field.label, factors.map((factor) => factor.name))
     return { name, level_type: field.levelType, levels, level_labels: defaultFactorLevelLabels(name, levels.length, field.levelType) }
   }
-  const { draft, setDraft, reset: resetDraft } = useDialogDraft(seed(path), { sessionKey: path })
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
+  const { draft, setDraft, dirty, reset: resetDraft } = useDialogDraft(seed(path), { sessionKey: path })
   const current = existingFor(path)
   const blocked = (path: string) => patternFactorConflict(patternNodeId, path, graph.nodes, graph.edges, agentId)
   const labels = draft.level_labels ?? []
@@ -70,25 +69,20 @@ export function PatternFactorDialog({ patternNodeId, graph, nodeLabel, factors, 
     ;[nextLabels[index], nextLabels[index + offset]] = [nextLabels[index + offset], nextLabels[index]]
     setDraft({ ...draft, levels, level_labels: nextLabels })
   }
-  async function commit(remove = false) {
-    if (!remove && (!valid || blocked(path))) return
-    setSaving(true)
-    setError('')
-    try {
-      if (remove && current) await onRemove(current.name, path, fieldFor(path).nodeId)
-      else {
-        await onSave({ ...draft, name: draft.name.trim(), levels: numeric ? draft.levels.map(Number) : draft.levels, level_labels: labels.map((label) => label.trim()) }, path, fieldFor(path).nodeId, current?.name)
-        onClose()
-      }
-    } catch (error) { setError(error instanceof Error ? error.message : 'Could not save the pattern factor.') }
-    finally { setSaving(false) }
-  }
-  return <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
+  const editor = useExplicitSave({
+    dirty,
+    canSave: !!valid && !blocked(path),
+    save: () => onSave({ ...draft, name: draft.name.trim(), levels: numeric ? draft.levels.map(Number) : draft.levels, level_labels: labels.map((label) => label.trim()) }, path, fieldFor(path).nodeId, current?.name),
+    onClose,
+    failureMessage: 'Could not save the pattern factor.',
+  })
+  const { saving, error } = editor
+  return <Dialog open onOpenChange={(open) => !open && editor.requestClose()}>
     <DialogContent className="sm:max-w-xl">
       <DialogHeader><DialogTitle className="flex items-center gap-2"><Split className="size-5 text-chart-2" />Pattern factor</DialogTitle><DialogDescription>Choose how patterns vary across experimental cells.</DialogDescription></DialogHeader>
       <div className="space-y-4">
         {agents.length > 0 && <p className="text-xs text-muted-foreground">Applies to: {factorScopeLabel(graph, patternNodeId, 'pattern')}</p>}
-        <div className="space-y-2"><Label>Factor type</Label><div className="flex flex-wrap gap-2">{fields.map((field) => <Button key={field.fieldPath} size="sm" variant={path === field.fieldPath ? 'default' : blocked(field.fieldPath) ? 'secondary' : 'outline'} aria-pressed={path === field.fieldPath} disabled={saving} onClick={() => { setPath(field.fieldPath); resetDraft(seed(field.fieldPath)); setError('') }}>{field.label}</Button>)}</div></div>
+        <div className="space-y-2"><Label>Factor type</Label><div className="flex flex-wrap gap-2">{fields.map((field) => <Button key={field.fieldPath} size="sm" variant={path === field.fieldPath ? 'default' : blocked(field.fieldPath) ? 'secondary' : 'outline'} aria-pressed={path === field.fieldPath} disabled={saving} onClick={() => { setPath(field.fieldPath); resetDraft(seed(field.fieldPath)); editor.clearError() }}>{field.label}</Button>)}</div></div>
         {blocked(path) ? <p role="status" className="rounded-md border p-3 text-sm text-muted-foreground">{blocked(path)}</p> : <>
           <p className="text-xs text-primary">{structured ? 'Compare complete pattern configurations. Use individual parameter factors to measure their separate effects.' : 'Vary this parameter while keeping the other pattern settings.'}</p>
           <div className="space-y-2"><Label htmlFor="pattern-factor-name">Factor name</Label><FactorNameInput id="pattern-factor-name" value={draft.name} disabled={saving} onValueChange={(name) => setDraft({ ...draft, name })} /></div>
@@ -104,10 +98,11 @@ export function PatternFactorDialog({ patternNodeId, graph, nodeLabel, factors, 
           {!boolean && <Button variant="outline" size="sm" disabled={saving} onClick={() => setDraft({ ...draft, levels: [...draft.levels, structured ? fieldFor(path).alternateValue : ''], level_labels: [...labels, `level${labels.length + 1}`] })}><Plus className="size-3.5" />Add level</Button>}
           <p className="text-xs text-muted-foreground">Changes require design review and regeneration.</p>
         </>}
-        {current && <Button variant="destructive" size="sm" disabled={saving} onClick={() => void commit(true)}>Remove factor</Button>}
+        {current && <Button variant="destructive" size="sm" disabled={saving} onClick={() => void editor.run(() => onRemove(current.name, path, fieldFor(path).nodeId))}>Remove factor</Button>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
-      <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || !!blocked(path)} onClick={() => void commit()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>
+      <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || !!blocked(path)} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>
+      {editor.prompt}
     </DialogContent>
   </Dialog>
 }

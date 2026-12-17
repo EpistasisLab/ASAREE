@@ -39,8 +39,8 @@ import { NODE_INSPECTOR_CONTENT_CLASSNAME } from './NodeInspectorDialog'
 import { PROVIDER_META } from './nodes/ModelNode'
 import { PromptReferenceField } from './PromptReferenceField'
 import { PythonCodeEditor } from './PythonCodeEditor'
-import { useDialogAutosave } from './useDialogAutosave'
 import { useDialogDraft } from './useDialogDraft'
+import { useExplicitSave } from './useExplicitSave'
 import type { DesignFactor } from '@/types/experiments'
 import { Upload } from 'lucide-react'
 import { DatasetFactorEditor } from './DatasetFactorEditor'
@@ -546,7 +546,11 @@ function StandardFactorEditorDialog({
   promptScopeFor,
   onSave,
   onPickConnectorFactor,
+  isNew = false,
 }: {
+  // `factor` is a suggestion that has not been saved yet, so it can be saved
+  // without changing anything. Implied by pickableFields.
+  isNew?: boolean
   graph?: ProtocolGraph
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -606,7 +610,7 @@ function StandardFactorEditorDialog({
     if (open) setSearch('')
   }, [open])
   const initialLevelType = levelTypeOf(factor)
-  const { draft: localDraft, setDraft: setLocalDraft, dirty } = useDialogDraft({
+  const { draft: localDraft, setDraft: setLocalDraft, reset: resetLocalDraft, dirty } = useDialogDraft({
     selectedField: null as UnboundField | null,
     selectedName: '',
     levelType: initialLevelType,
@@ -641,7 +645,9 @@ function StandardFactorEditorDialog({
     const nextLevels = isStructuredLevelType(field.levelType)
       ? seedStructuredLevels(field.currentValue, field.levelType)
       : seedLevels(field.currentValue)
-    setLocalDraft({
+    // Choosing what to vary is not an edit yet; the suggested levels can be
+    // saved as they are.
+    resetLocalDraft({
       selectedField: field, selectedName: nextName, levelType: field.levelType,
       levels: nextLevels, levelLabels: defaultFactorLevelLabels(nextName, nextLevels.length, field.levelType),
     })
@@ -652,9 +658,7 @@ function StandardFactorEditorDialog({
   // Agents' own "System prompt") can never collide into one shared factor
   // by accident. Outside field-picker mode this is just whatever was
   // already computed when the factor was first bound to its field.
-  // Freeze the computed name when the field is picked. After the first
-  // autosave the experiment query includes this new factor; recomputing from
-  // existingNames would mistake it for a collision and rename the same draft.
+  // Frozen when the field is picked, so a refetch cannot rename the draft.
   const name = pickableFields ? selectedName : factor.name
   const needsFieldPick = !!pickableFields && !selectedField
 
@@ -693,23 +697,19 @@ function StandardFactorEditorDialog({
   }
 
   const draft = makeDraft(name, levelType, levels, levelLabels, selectedField ?? undefined)
-  const draftSignature = JSON.stringify(draft)
-  const initialSignature = JSON.stringify(makeDraft(
-    factor.name,
-    initialLevelType,
-    isStructuredLevelType(initialLevelType) ? factor.levels : factor.levels.map((level) => String(level)),
-    factorLevelLabels(factor),
-  ))
-  const factorAutosave = useDialogAutosave({
-    draft: open && dirty && !needsFieldPick && draftSignature !== initialSignature ? draft : null,
-    signature: draftSignature,
-    onSave: ({ factor: next, field }) => onSave(next, field),
+  const levelCount = draft.factor.levels.length
+  const problem = needsFieldPick ? 'Choose a field to vary.'
+    : levelCount < 2 ? 'Add at least two levels.'
+      : new Set(draft.factor.level_labels).size !== levelCount ? 'Give each level a different label.' : ''
+  const creating = isNew || !!pickableFields
+  const editor = useExplicitSave({
+    dirty: open && dirty && !needsFieldPick,
+    canSave: !problem,
+    save: () => onSave(draft.factor, draft.field),
+    onClose: () => onOpenChange(false),
+    failureMessage: 'Could not save the factor.',
   })
-
-  function changeOpen(next: boolean) {
-    if (!next) factorAutosave.flush()
-    onOpenChange(next)
-  }
+  const { saving } = editor
 
   // A factor bound to the prompt replaces it whole, per cell -- so a level
   // that doesn't carry its own reference is a cell where nothing upstream
@@ -734,7 +734,7 @@ function StandardFactorEditorDialog({
   const fieldGroups = groupFactorCreationFields(filteredFields)
 
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
+    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : editor.requestClose())}>
       <DialogContent
         showCloseButton={false}
         style={cardAccent(accent)}
@@ -745,12 +745,12 @@ function StandardFactorEditorDialog({
             <Split className="size-5" style={{ color: accent }} />
             <h2 className="text-lg font-semibold">{name || 'New factor'}</h2>
           </div>
-          <Button variant="outline" size="icon" aria-label="Close" onClick={() => changeOpen(false)}>
+          <Button variant="outline" size="icon" aria-label="Close" disabled={saving} onClick={editor.requestClose}>
             <X className="size-4" />
           </Button>
         </div>
 
-        <div className={cn('min-h-0 flex-1 p-4', needsFieldPick ? 'flex flex-col overflow-hidden' : 'space-y-4 overflow-y-auto')}>
+        <div inert={saving} className={cn('min-h-0 flex-1 p-4', needsFieldPick ? 'flex flex-col overflow-hidden' : 'space-y-4 overflow-y-auto')}>
           {needsFieldPick ? (
             <div className="flex min-h-0 flex-1 flex-col gap-1.5">
               <Label>Bind to a field on the canvas</Label>
@@ -1005,21 +1005,14 @@ function StandardFactorEditorDialog({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center justify-end border-t bg-muted/50 px-4 py-3">
-          <p role="status" aria-live="polite" className={factorAutosave.status === 'error' ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>
-            {needsFieldPick
-              ? 'Choose a field to start autosaving.'
-              : factorAutosave.status === 'waiting'
-                ? 'Waiting to save…'
-                : factorAutosave.status === 'saving'
-                  ? 'Saving…'
-                  : factorAutosave.status === 'saved'
-                    ? 'Saved'
-                    : factorAutosave.status === 'error'
-                      ? 'Could not autosave. Edit a field or close to retry.'
-                      : 'Changes save automatically.'}
-          </p>
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t px-4 py-3">
+          {editor.error
+            ? <p role="alert" className="mr-auto text-sm text-destructive">{editor.error}</p>
+            : <p role="status" className="mr-auto text-xs text-muted-foreground">{saving ? '' : problem || (dirty ? 'Unsaved changes' : '')}</p>}
+          <Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button disabled={saving || !!problem || (!creating && !dirty)} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button>
         </div>
+        {editor.prompt}
       </DialogContent>
     </Dialog>
   )

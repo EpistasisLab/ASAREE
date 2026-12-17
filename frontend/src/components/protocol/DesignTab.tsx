@@ -29,7 +29,6 @@ import { protocolGraphQueryKey } from '@/lib/protocolGraph'
 import {
   revealsHiddenMcpServers,
   factorCreationFields,
-  type UnboundField,
 } from './bindableFields'
 import { LEVEL_TYPE_LABELS, levelTypeOf } from './factorLevels'
 import { FactorEditorDialog } from './FactorEditorDialog'
@@ -141,41 +140,20 @@ function usePromptScopeFor(protocolId: string | undefined) {
 }
 
 function AddFactorButton({
-  experiment,
   protocolId,
   canvasRef,
   existingNames,
   disabled = false,
 }: {
-  experiment: Experiment
   protocolId: string | undefined
   canvasRef: RefObject<ProtocolCanvasHandle | null>
   existingNames: string[]
   disabled?: boolean
 }) {
   const [dialogOpen, setDialogOpen] = useState(false)
-  const queryClient = useQueryClient()
 
   const graphQuery = useProtocolGraph(protocolId)
   const promptScopeFor = usePromptScopeFor(protocolId)
-
-  const createMutation = useMutation({
-    mutationFn: async ({ factor, field }: { factor: DesignFactor; field: UnboundField }) => {
-      // Fetched fresh (not the local staged draft) -- matches
-      // FactorBindableField's own existing save mutation exactly, including
-      // its same pre-existing risk of racing a concurrent unsaved edit
-      // elsewhere on this tab (see FactorEditorDialog.tsx's design notes).
-      const fresh = await experimentsApi.get(experiment.id)
-      const nextFactors = [...(fresh.design_spec?.factors ?? []).filter((candidate) => candidate.name !== factor.name), factor]
-      await experimentsApi.update(experiment.id, { design_spec: { ...fresh.design_spec, factors: nextFactors } })
-      return { factor, field }
-    },
-    onSuccess: ({ factor, field }) => {
-      canvasRef.current?.bindFactor(field.nodeId, field.fieldPath, factor.name)
-      queryClient.invalidateQueries({ queryKey: ['experiments', experiment.id] })
-      queryClient.invalidateQueries({ queryKey: ['experiments', experiment.id, 'design-impact'] })
-    },
-  })
 
   const fields = factorCreationFields(graphQuery.data?.nodes ?? [], graphQuery.data?.edges ?? [])
 
@@ -201,7 +179,7 @@ function AddFactorButton({
           }}
           existingNames={existingNames}
           onSave={(factor, field) => {
-            if (field) return createMutation.mutateAsync({ factor, field })
+            if (field) return canvasRef.current!.createFactor(factor, field)
           }}
         />
       )}
@@ -231,33 +209,17 @@ function AddFactorButton({
 // re-bound to a different factor either) -- this is the exact desync this
 // component used to have.
 function FactorsEditor({
-  experiment,
   protocolId,
   canvasRef,
   factors,
   disabled = false,
 }: {
-  experiment: Experiment
   protocolId: string | undefined
   canvasRef: RefObject<ProtocolCanvasHandle | null>
   factors: DesignFactor[]
   disabled?: boolean
 }) {
-  const queryClient = useQueryClient()
-
-  const deleteMutation = useMutation({
-    mutationFn: async (name: string) => {
-      const fresh = await experimentsApi.get(experiment.id)
-      const nextFactors = (fresh.design_spec?.factors ?? []).filter((f) => f.name !== name)
-      await experimentsApi.update(experiment.id, { design_spec: { ...fresh.design_spec, factors: nextFactors } })
-      return name
-    },
-    onSuccess: (name) => {
-      canvasRef.current?.removeFactorBindings(name)
-      queryClient.invalidateQueries({ queryKey: ['experiments', experiment.id] })
-      queryClient.invalidateQueries({ queryKey: ['experiments', experiment.id, 'design-impact'] })
-    },
-  })
+  const deleteMutation = useMutation({ mutationFn: async (name: string) => canvasRef.current!.deleteFactor(name) })
 
   return (
     <div className="space-y-2">
@@ -293,7 +255,8 @@ function FactorsEditor({
           </Button>
         </div>
       ))}
-      <AddFactorButton experiment={experiment} protocolId={protocolId} canvasRef={canvasRef} existingNames={factors.map((f) => f.name)} disabled={disabled} />
+      {deleteMutation.error && <p role="alert" className="text-xs text-destructive">{deleteMutation.error.message}</p>}
+      <AddFactorButton protocolId={protocolId} canvasRef={canvasRef} existingNames={factors.map((f) => f.name)} disabled={disabled} />
 
     </div>
   )
@@ -756,7 +719,7 @@ export function DesignTab({
             one cell.
           </InfoTooltip>
         </Label>
-        <FactorsEditor experiment={experiment} protocolId={protocolId} canvasRef={canvasRef} factors={factors} disabled={isLocked} />
+        <FactorsEditor protocolId={protocolId} canvasRef={canvasRef} factors={factors} disabled={isLocked} />
       </div>
 
       <div className="space-y-1.5">

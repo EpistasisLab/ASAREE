@@ -8,6 +8,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import type { DesignFactor } from '@/types/experiments'
 import type { MemoryNodeData } from '@/types/protocols'
 import { FactorNameInput } from './FactorNameInput'
+import { useExplicitSave } from './useExplicitSave'
 import { computeFactorName } from './factorLevels'
 import { memoryBehaviorFactorPath, memoryBehaviorLabels, memoryBehaviorLevels, memoryFactorCreationPaths, memoryFactorFields, memoryFactorPaths, memoryPresetLabels, type MemoryFactorPath } from '@/lib/memoryFactors'
 
@@ -26,11 +27,10 @@ export function MemoryFactorDialog({ data, agentLabels, factors, initialPath, on
   )
   const [customName, setCustomName] = useState<string>()
   const [customLevelLabels, setCustomLevelLabels] = useState<string[]>()
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
   const field = memoryFactorFields[path]
   const current = data.factor_bindings?.[path]
-  const name = customName ?? current ?? computeFactorName(data.label || 'Memory', field.label, factors.map((factor) => factor.name))
+  const savedName = current ?? computeFactorName(data.label || 'Memory', field.label, factors.map((factor) => factor.name))
+  const name = customName ?? savedName
   const preset = data.config?.preset
   const first = preset === 'summary' ? 'summary' : 'short_summary'
   const second = first === 'summary' ? 'short_summary' : 'summary'
@@ -41,10 +41,11 @@ export function MemoryFactorDialog({ data, agentLabels, factors, initialPath, on
   const levels = path === memoryBehaviorFactorPath ? behaviors : path === 'config.preset' ? [first, second] : [false, true]
   const levelNames = path === memoryBehaviorFactorPath ? behaviors.map((level) => memoryBehaviorLabels[level])
     : path === 'config.preset' ? [memoryPresetLabels[first], memoryPresetLabels[second]] : ['Disabled', 'Enabled']
-  const levelLabels = customLevelLabels ?? levels.map((level, index) => {
+  const savedLevelLabels = levels.map((level, index) => {
     const existingIndex = existing?.levels.indexOf(level) ?? -1
     return existing?.level_labels?.[existingIndex] ?? levelNames[index]
   })
+  const levelLabels = customLevelLabels ?? savedLevelLabels
   const trimmedLabels = levelLabels.map((label) => label.trim())
   const validLabels = trimmedLabels.every(Boolean) && new Set(trimmedLabels).size === levels.length
   const blocked = !agentLabels.length ? 'Connect this Memory node to an Agent first.'
@@ -55,7 +56,7 @@ export function MemoryFactorDialog({ data, agentLabels, factors, initialPath, on
     setPath(option)
     setCustomName(undefined)
     setCustomLevelLabels(undefined)
-    setError('')
+    editor.clearError()
   }
 
   function renderLevelLabel(index: number) {
@@ -67,22 +68,17 @@ export function MemoryFactorDialog({ data, agentLabels, factors, initialPath, on
     />
   }
 
-  async function submit(remove = false) {
-    setSaving(true)
-    setError('')
-    try {
-      if (remove && current) await onRemove(path, current)
-      else await onSave(path, { name: name.trim(), level_type: field.levelType, levels, level_labels: trimmedLabels }, current)
-      onClose()
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not save the Memory factor.')
-    } finally {
-      setSaving(false)
-    }
-  }
+  const editor = useExplicitSave({
+    dirty: name !== savedName || levelLabels.some((label, index) => label !== savedLevelLabels[index]),
+    canSave: !blocked && !!name.trim() && validLabels,
+    save: () => onSave(path, { name: name.trim(), level_type: field.levelType, levels, level_labels: trimmedLabels }, current),
+    onClose,
+    failureMessage: 'Could not save the Memory factor.',
+  })
+  const { saving, error } = editor
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose() }}>
+    <Dialog open onOpenChange={(open) => { if (!open) editor.requestClose() }}>
       <DialogContent className="h-[30rem] grid-rows-[minmax(0,1fr)_auto] overflow-hidden sm:max-w-xl">
         <div className="space-y-4 overflow-y-auto">
           <DialogHeader>
@@ -139,10 +135,11 @@ export function MemoryFactorDialog({ data, agentLabels, factors, initialPath, on
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </div>
         <DialogFooter>
-          {current && <Button variant="destructive" disabled={saving} onClick={() => void submit(true)}>Remove factor</Button>}
+          {current && <Button variant="destructive" disabled={saving} onClick={() => void editor.run(() => onRemove(path, current)).then((removed) => removed && onClose())}>Remove factor</Button>}
           <Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
-          <Button disabled={saving || !!blocked || !name.trim() || !validLabels} onClick={() => void submit()}>Save factor</Button>
+          <Button disabled={saving || !!blocked || !name.trim() || !validLabels} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button>
         </DialogFooter>
+        {editor.prompt}
       </DialogContent>
     </Dialog>
   )

@@ -1,6 +1,8 @@
 import { FactorNameInput } from './FactorNameInput'
 import { factorScopeLabel, factorRecipients } from '@/lib/sharedFactors'
 import { useState } from 'react'
+import { useExplicitSave } from './useExplicitSave'
+import { useSeededDraft } from './useSeededDraft'
 import { ArrowDown, ArrowUp, Split } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -44,12 +46,10 @@ export function ScriptFactorDialog({ scriptNodeId, graph, factors, initialMode, 
     }
     return isIndividualScriptMode(nextMode) ? factor : reconcileScriptFactor(factor, graph, ownerId)
   }
-  const [draft, setDraft] = useState<DesignFactor>(() => {
+  const { draft, setDraft, reseed, dirty } = useSeededDraft<DesignFactor>(() => {
     const factor = initialMode ? seed(mode, agentId) : initial ?? seed(mode, agentId)
     return { ...factor, level_type: factor.level_type ?? 'boolean', level_labels: factor.level_labels ?? factor.levels.map((level, index) => mode === 'boolean' ? level ? 'Enabled' : 'Disabled' : `Level ${index + 1}`) }
   })
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
   const ownerId = isIndividualScriptMode(mode) ? scriptNodeId : agentId
   const current = existingFor(ownerId, scriptFactorPath(mode))
   const affected = isIndividualScriptMode(mode) ? [script] : connectedScripts(graph, agentId)
@@ -62,8 +62,8 @@ export function ScriptFactorDialog({ scriptNodeId, graph, factors, initialMode, 
   const labels = draft.level_labels ?? []
   function change(nextMode: Mode, nextAgentId = agentId) {
     setMode(nextMode)
-    setDraft(seed(nextMode, nextAgentId))
-    setError('')
+    reseed(seed(nextMode, nextAgentId))
+    editor.clearError()
   }
   function move(index: number, offset: number) {
     const levels = [...draft.levels]
@@ -72,22 +72,16 @@ export function ScriptFactorDialog({ scriptNodeId, graph, factors, initialMode, 
     ;[nextLabels[index], nextLabels[index + offset]] = [nextLabels[index + offset], nextLabels[index]]
     setDraft({ ...draft, levels, level_labels: nextLabels })
   }
-  async function commit(remove = false) {
-    if (!remove && blockedReason) return
-    setSaving(true)
-    setError('')
-    try {
-      if (remove && current) await onRemove(current.name)
-      else {
-        await onSave({ ...draft, name: draft.name.trim(), level_labels: labels.map((label) => label.trim()) }, ownerId, current?.name)
-        onClose()
-      }
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not save the script factor.')
-    } finally { setSaving(false) }
-  }
   const valid = draft.name.trim() && ownerId && labels.length === draft.levels.length && labels.every((label) => label.trim()) && new Set(labels.map((label) => label.trim())).size === labels.length
-  return <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
+  const editor = useExplicitSave({
+    dirty,
+    canSave: !!valid && !blockedReason && requiredIssues.length === 0,
+    save: () => onSave({ ...draft, name: draft.name.trim(), level_labels: labels.map((label) => label.trim()) }, ownerId, current?.name),
+    onClose,
+    failureMessage: 'Could not save the script factor.',
+  })
+  const { saving, error } = editor
+  return <Dialog open onOpenChange={(open) => !open && editor.requestClose()}>
     <DialogContent className="sm:max-w-xl">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2"><Split className="size-5 text-chart-2" />Script factor</DialogTitle>
@@ -110,10 +104,11 @@ export function ScriptFactorDialog({ scriptNodeId, graph, factors, initialMode, 
         <p className="text-xs text-muted-foreground">Shared factors require matching Script connections. Changes require design review and regeneration.</p>
         {requiredIssues.map((issue) => <p key={issue} role="status" className="text-xs text-destructive">{issue}</p>)}
         </>}
-        {current && <Button variant="destructive" size="sm" disabled={saving} onClick={() => void commit(true)}>Remove factor</Button>}
+        {current && <Button variant="destructive" size="sm" disabled={saving} onClick={() => void editor.run(() => onRemove(current.name))}>Remove factor</Button>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
-      <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || !!blockedReason || requiredIssues.length > 0} onClick={() => void commit()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>
+      <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || !!blockedReason || requiredIssues.length > 0} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>
+      {editor.prompt}
     </DialogContent>
   </Dialog>
 }

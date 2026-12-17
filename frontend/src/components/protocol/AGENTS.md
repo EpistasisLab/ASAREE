@@ -30,6 +30,9 @@ Before changing datasets, factors, revisions, execution/results, or measurements
   Save, Cancel, and discard prompts to `NodeInspectorDialog`. Wrap any inspector action that
   opens another editor in `useLeaveInspector()`. Send canvas graph writes through
   `useGraphPersistence.ts`, whose queue stops an older full-graph PATCH from landing last.
+- Factor dialogs use `useExplicitSave()` for Save, Cancel, errors, and the unsaved-changes prompt.
+  A factor is declared in the design and bound on canvas nodes: write both through
+  `useFactorPersistence.ts`, which confirms both and undoes the first if the second fails.
 - Anything leaving the page could lose registers with `useLeaveGuard()` (`lib/leaveGuard.ts`).
   Don't call React Router's `useBlocker` elsewhere: only one blocker works at a time.
 - `ProtocolCanvas.tsx` dataset synchronization must seed its comparison ref from the loaded

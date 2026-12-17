@@ -7,7 +7,6 @@ import { PersonaFactorDialog } from './PersonaFactorDialog'
 import { reconcilePersonaFactor, personaFactorConflict, personaFactorOwner, PERSONA_FACTOR_PATH } from '@/lib/personaFactors'
 import { usePersonaTestSelection } from './usePersonaTestSelection'
 import { PersonaTestSelectors } from './PersonaTestSelectors'
-import { graphWithSharedFactor } from '@/lib/sharedFactors'
 import { reconcileSubAgentFactor, subAgentFactorConflict, subAgentFactorOwner, SUB_AGENT_FACTOR_PATH } from '@/lib/subAgentFactors'
 import { SubAgentFactorDialog } from './SubAgentFactorDialog'
 import { SubAgentTestSelectors } from './SubAgentTestSelectors'
@@ -66,8 +65,9 @@ import { Button } from '@/components/ui/button'
 import { ApiError, experimentsApi, protocolsApi, type RowSelection } from '@/api/client'
 import { NodeResourceIssuesProvider } from './NodeResourceIssues'
 import { CONNECTOR_HANDLES } from '@/lib/coordinationStrategy'
-import { graphWithFactorBaseline, reconcileFactorBaselines, type FactorBindingDiscrepancy } from '@/lib/factorBindings'
+import { reconcileFactorBaselines, type FactorBindingDiscrepancy } from '@/lib/factorBindings'
 import { displayFactorName } from '@/lib/factorLabels'
+import type { SharedFactorKind } from '@/lib/sharedFactors'
 import { restoreReasonActRecentTurns } from '@/lib/reasonActSettings'
 import { newNodeId } from '@/lib/nodeId'
 import { handoffPeers, promptReferenceScope } from '@/lib/promptReferences'
@@ -126,6 +126,8 @@ import { AddNodePanel } from './AddNodePanel'
 import { AgentNodeInspector } from './AgentNodeInspector'
 import { NodeInspectorSessionProvider, useNodeInspectorDraft } from './nodeInspectorSession'
 import { AUTOSAVE_DELAY_MS, useGraphPersistence } from './useGraphPersistence'
+import { useFactorPersistence, type FactorSave } from './useFactorPersistence'
+import { keepActive, keepEnabled, withBaseline, withBinding, withoutBinding, withoutFactor, withSharedFactor, type NodesUpdate } from './factorNodeUpdates'
 import { agentTracedLabel, factorBoundField, factorCreationFields, factorEditorField, revealsHiddenMcpServers, toolFactorServerId, type UnboundField } from './bindableFields'
 import { CanvasControls } from './CanvasControls'
 import { CriticGateNodeInspector } from './CriticGateNodeInspector'
@@ -384,25 +386,10 @@ function migrateLegacyNodes(graph: ProtocolGraph, editable: boolean): Node[] {
 // canvas. A narrow, purpose-built handle (just this one method) is enough,
 // rather than exposing setNodes/setEdges wholesale.
 export interface ProtocolCanvasHandle {
-  bindFactor: (nodeId: string, fieldPath: string, factorName: string) => void
-  // Sweeps EVERY node's factor_bindings, dropping any entry pointing at
-  // `factorName` -- called when a factor is deleted via the Design tab's
-  // FactorsEditor, so a canvas node never stays silently "bound" to a
-  // factor that no longer exists in design_spec.factors (without this, the
-  // node's own FactorBindableField keeps showing a "Factor: {name}" badge
-  // for a name that resolves to nothing, and the field can never be
-  // re-bound since unboundBindableFields treats any non-empty
-  // factor_bindings entry as still bound).
-  removeFactorBindings: (factorName: string) => void
-  // Same idea for a rename (FactorsEditor's Edit dialog can change a
-  // factor's own `name`) -- every node bound to `oldName` gets repointed to
-  // `newName` instead of being left referencing a name that no longer
-  // resolves.
-  renameFactorBindings: (oldName: string, newName: string) => void
-  // A non-boolean factor's first level is its canvas baseline. Editing that
-  // level from the sibling Design tab must update every field controlled by
-  // the factor, not leave the graph and design as two sources of truth.
-  setFactorBaseline: (factorName: string, baseline: unknown) => void
+  // Both write the experiment's design and the canvas bindings, and resolve only
+  // once the server has confirmed the two.
+  createFactor: (factor: DesignFactor, field: { nodeId: string; fieldPath: string }) => Promise<void>
+  deleteFactor: (factorName: string) => Promise<void>
   openConnectorFactor: (field: UnboundField) => void
   editFactor: (factorName: string) => void
 }
@@ -434,106 +421,13 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     queryClient.setQueryData(protocolGraphQueryKey(protocolId), { nodes, edges })
   }, [queryClient, protocolId, nodes, edges])
 
-  // Shared by DesignTab's own bindFactor (via the imperative handle below)
-  // and this canvas's own per-node "Make experimental factor" hover-toolbar
-  // button (requestMakeFactor/factorPickerMutation below) -- both write the
-  // same node-side half of a binding, just from two different entry points.
-  const bindFactorOnNode = useCallback(
-    (nodeId: string, fieldPath: string, factorName: string) => {
-      setNodes((nds) =>
-        nds.map((n) =>
-          n.id === nodeId
-            ? { ...n, data: { ...n.data, factor_bindings: { ...(n.data.factor_bindings as Record<string, string> | undefined), [fieldPath]: factorName } } }
-            : n,
-        ),
-      )
-    },
-    [setNodes],
-  )
-
-  // Both sweep every node's factor_bindings by VALUE (the factor name),
-  // not by any specific nodeId/fieldPath -- a factor can be bound from more
-  // than one node/field, and the caller (FactorsEditor) has no reason to
-  // know which ones without duplicating this same scan itself.
-  const removeFactorBindings = useCallback(
-    (factorName: string) => {
-      setNodes((nds) => {
-        const knowledgeIds = new Set(edges.filter((edge) => edge.targetHandle === 'knowledge' && (nds.find((node) => node.id === edge.target)?.data.factor_bindings as Record<string, string> | undefined)?.[KNOWLEDGE_FACTOR_PATH] === factorName).map((edge) => edge.source))
-        const subAgentIds = new Set(edges.filter((edge) => edge.targetHandle === 'sub_agents' && (nds.find((node) => node.id === edge.target)?.data.factor_bindings as Record<string, string> | undefined)?.[SUB_AGENT_FACTOR_PATH] === factorName).map((edge) => edge.source))
-        const toolIds = new Set(edges.filter((edge) => edge.targetHandle === 'tool' && (nds.find((node) => node.id === edge.target)?.data.factor_bindings as Record<string, string> | undefined)?.[TOOL_FACTOR_PATH] === factorName).map((edge) => edge.source).filter((id) => MCP_TOOL_NODE_TYPES.includes(nds.find((node) => node.id === id)?.type ?? '')))
-        const scriptIds = new Set(edges.filter((edge) => edge.targetHandle === 'tool' && (nds.find((node) => node.id === edge.target)?.data.factor_bindings as Record<string, string> | undefined)?.[SCRIPT_FACTOR_PATH] === factorName).map((edge) => edge.source).filter((id) => nds.find((node) => node.id === id)?.type === 'script'))
-        const skillIds = new Set(edges.filter((edge) => edge.targetHandle === 'skill' && (nds.find((node) => node.id === edge.target)?.data.factor_bindings as Record<string, string> | undefined)?.[SKILL_FACTOR_PATH] === factorName).map((edge) => edge.source))
-        const personaIds = new Set(edges.filter((edge) => edge.targetHandle === 'persona' && (nds.find((node) => node.id === edge.target)?.data.factor_bindings as Record<string, string> | undefined)?.[PERSONA_FACTOR_PATH] === factorName).map((edge) => edge.source))
-        const datasetIds = new Set(edges.filter((edge) => ['dataset', 'resource', 'tool'].includes(edge.targetHandle ?? '') && (nds.find((node) => node.id === edge.target)?.data.factor_bindings as Record<string, string> | undefined)?.[DATASET_FACTOR_PATH] === factorName).map((edge) => edge.source).filter((id) => nds.find((node) => node.id === id)?.type === 'dataset'))
-        return nds.map((n) => {
-          if (subAgentIds.has(n.id)) return { ...n, data: { ...n.data, active: true } }
-          if (scriptIds.has(n.id) || toolIds.has(n.id) || skillIds.has(n.id) || personaIds.has(n.id) || datasetIds.has(n.id) || knowledgeIds.has(n.id)) return { ...n, data: { ...n.data, config: { ...(n.data.config as object), enabled: true } } }
-          const bindings = n.data.factor_bindings as Record<string, string> | undefined
-          if (!bindings || !Object.values(bindings).includes(factorName)) return n
-          const next = Object.fromEntries(Object.entries(bindings).filter(([, name]) => name !== factorName))
-          const data: Record<string, unknown> = { ...n.data, factor_bindings: next }
-          if (bindings[KNOWLEDGE_FACTOR_PATH] === factorName) {
-            delete data.knowledge_selection
-            delete data.knowledge_factor_mode
-          }
-          if (bindings[SUB_AGENT_FACTOR_PATH] === factorName) {
-            delete data.sub_agent_selection
-            delete data.sub_agent_factor_mode
-          }
-          if (bindings[TOOL_FACTOR_PATH] === factorName) {
-            delete data.tool_selection
-            delete data.tool_factor_mode
-          }
-          if (bindings[SCRIPT_FACTOR_PATH] === factorName) {
-            delete data.script_selection
-            delete data.script_factor_mode
-          }
-          if (bindings[SKILL_FACTOR_PATH] === factorName) {
-            delete data.skill_selection
-            delete data.skill_factor_mode
-          }
-          if (bindings[PERSONA_FACTOR_PATH] === factorName) {
-            delete data.persona_selection
-            delete data.persona_factor_mode
-          }
-          if (bindings[DATASET_FACTOR_PATH] === factorName) {
-            delete data.dataset_selection
-            delete data.dataset_factor_mode
-          }
-          if (bindings[PATTERN_FACTOR_PATH] === factorName) delete data.pattern_override
-          return { ...n, data }
-        })
-      })
-    },
-    [edges, setNodes],
-  )
-  const renameFactorBindings = useCallback(
-    (oldName: string, newName: string) => {
-      setNodes((nds) =>
-        nds.map((n) => {
-          const bindings = n.data.factor_bindings as Record<string, string> | undefined
-          if (!bindings || !Object.values(bindings).includes(oldName)) return n
-          const next = Object.fromEntries(Object.entries(bindings).map(([path, name]) => [path, name === oldName ? newName : name]))
-          return { ...n, data: { ...n.data, factor_bindings: next } }
-        }),
-      )
-    },
-    [setNodes],
-  )
-  const setFactorBaseline = useCallback(
-    (factorName: string, baseline: unknown) => {
-      setNodes((nds) => graphWithFactorBaseline(
-        { nodes: nds as unknown as ProtocolNode[], edges: [] },
-        factorName,
-        baseline,
-      ).nodes as unknown as Node[])
-    },
-    [setNodes],
-  )
-
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('node'))
   const closeInspector = useCallback(() => setSelectedNodeId(null), [])
-  const { commitNodeData } = useGraphPersistence({ protocolId, initialGraph, nodes, edges, setNodes })
+  const { commitNodes, commitNodeData } = useGraphPersistence({ protocolId, initialGraph, nodes, edges, setNodes })
+  const { saveFactor, removeFactor, savingRef: factorSavingRef } = useFactorPersistence({ experimentId, locked: experimentLocked, commitNodes })
+  const createFactor = useCallback((factor: DesignFactor, { nodeId, fieldPath }: { nodeId: string; fieldPath: string }) =>
+    saveFactor({ factor, bind: withBinding(nodeId, fieldPath, factor.name) }), [saveFactor])
+  const deleteFactor = useCallback((name: string) => removeFactor({ name, detach: withoutFactor(name, edges) }), [edges, removeFactor])
   const inspector = useNodeInspectorDraft({
     node: nodes.find((node) => node.id === selectedNodeId) ?? null,
     locked: experimentLocked,
@@ -1495,13 +1389,11 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     [experimentId, experimentLocked, nodes, edges, factors, openConnectorFactor],
   )
   useImperativeHandle(canvasHandleRef, () => ({
-    bindFactor: bindFactorOnNode,
-    removeFactorBindings,
-    renameFactorBindings,
-    setFactorBaseline,
+    createFactor,
+    deleteFactor,
     openConnectorFactor,
     editFactor: requestEditFactor,
-  }), [bindFactorOnNode, removeFactorBindings, renameFactorBindings, setFactorBaseline, openConnectorFactor, requestEditFactor])
+  }), [createFactor, deleteFactor, openConnectorFactor, requestEditFactor])
   const requestAgentFactor = useCallback((nodeId: string) => {
     if (!experimentId || experimentLocked) return
     setSelectedNodeId(null)
@@ -1710,38 +1602,33 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     : []
   const factorPickerExistingNames = factorPickerExperimentQuery.data?.design_spec?.factors?.map((f) => f.name) ?? []
 
-  const createFactorMutation = useMutation({
-    mutationFn: async ({ factor, field }: { factor: DesignFactor; field: UnboundField }) => {
-      const fresh = await experimentsApi.get(experimentId!)
-      const nextFactors = [...(fresh.design_spec?.factors ?? []).filter((candidate) => candidate.name !== factor.name), factor]
-      await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: nextFactors } })
-      return { factor, field }
-    },
-    onSuccess: ({ factor, field }) => {
-      bindFactorOnNode(field.nodeId, field.fieldPath, factor.name)
-      queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-      queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-    },
+  const isFactorUsedElsewhere = (name: string, nodeId: string, fieldPath: string) => nodes.some((node) =>
+    Object.entries((node.data.factor_bindings as Record<string, string> | undefined) ?? {})
+      .some(([path, bound]) => bound === name && (node.id !== nodeId || path !== fieldPath)))
+  // A connector factor is either one node's own switch (`individual`) or shared
+  // by every recipient wired to the same connector.
+  const saveConnectorFactor = ({ kind, nodeId, individual, factor, ...save }: Omit<FactorSave, 'bind'> & {
+    kind: SharedFactorKind
+    nodeId: string
+    individual: NodesUpdate | null
+  }) => saveFactor({
+    ...save,
+    factor,
+    bind: (current) => (individual ?? withSharedFactor(nodeId, kind, factor, edges))(
+      save.previousName && factor.level_type !== 'boolean' ? withBaseline(factor.name, factor.levels[0])(current) : current,
+    ),
   })
+  // Without `fieldPath`, whichever of the node's own fields the factor is on.
+  const removeConnectorFactor = (nodeId: string, name: string, fieldPath?: string) => {
+    const bindings = (nodes.find((node) => node.id === nodeId)?.data.factor_bindings as Record<string, string> | undefined) ?? {}
+    const individualPath = fieldPath
+      ? (bindings[fieldPath] === name ? fieldPath : undefined)
+      : Object.entries(bindings).find(([, bound]) => bound === name)?.[0]
+    if (!individualPath) return removeFactor({ name, detach: withoutFactor(name, edges) })
+    const shared = nodes.some((node) => node.id !== nodeId && Object.values((node.data.factor_bindings as Record<string, string> | undefined) ?? {}).includes(name))
+    return removeFactor({ name, keepDeclared: shared, detach: withoutBinding(nodeId, individualPath) })
+  }
   const editingFactor = experimentQuery.data?.design_spec?.factors?.find((factor) => factor.name === editingFactorName)
-  const editFactorMutation = useMutation({
-    mutationFn: async ({ oldName, next }: { oldName: string; next: DesignFactor }) => {
-      const fresh = await experimentsApi.get(experimentId!)
-      if (next.name !== oldName && (fresh.design_spec?.factors ?? []).some((factor) => factor.name === next.name)) throw new Error('A factor with this name already exists.')
-      const nextFactors = (fresh.design_spec?.factors ?? []).map((factor) => factor.name === oldName ? next : factor)
-      await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: nextFactors } })
-      return { oldName, next }
-    },
-    onSuccess: ({ oldName, next }) => {
-      if (next.level_type !== 'boolean' && next.levels.length > 0) {
-        setFactorBaseline(oldName, next.levels[0])
-      }
-      if (next.name !== oldName) renameFactorBindings(oldName, next.name)
-      queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-      queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-    },
-  })
-
   // Every new Agent gets its own explicit default execution-pattern node
   // (Motoro's own "reason_act" via _resolve_pattern_config) wired in
   // immediately -- delete it (or swap it for Single-Agent Baseline) to opt
@@ -2143,7 +2030,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     const seq = ++factorBaselineSyncSeqRef.current
     const timer = setTimeout(() => {
       void experimentsApi.get(experimentId).then(async (fresh) => {
-        if (seq !== factorBaselineSyncSeqRef.current) return
+        if (seq !== factorBaselineSyncSeqRef.current || factorSavingRef.current) return
         const nextFactors = reconcileFactorBaselines(fresh.design_spec, graph)
         if (JSON.stringify(nextFactors) === JSON.stringify(fresh.design_spec?.factors ?? [])) return
         await experimentsApi.update(experimentId, {
@@ -2158,7 +2045,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       })
     }, AUTOSAVE_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [edges, experimentId, experimentLocked, experimentQuery.data, factors, nodes, queryClient])
+  }, [edges, experimentId, experimentLocked, experimentQuery.data, factorSavingRef, factors, nodes, queryClient])
   const lastSyncedDatasetIdsRef = useRef(JSON.stringify(datasetIdsInGraph(initialGraph.nodes as Node[])))
   useEffect(() => {
     if (!experimentId) return
@@ -2514,7 +2401,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
             experimentId={experimentId}
             nodeRun={latestNodeRuns?.[selectedNode.id]}
             onChange={inspector.change}
-            onBindFactor={bindFactorOnNode}
+            onCreateFactor={createFactor}
             onDelete={requestDeleteNode}
             onClose={closeInspector}
           />
@@ -2551,7 +2438,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
             experimentId={experimentId}
             factorNodeLabel={factorNodeLabel}
             onChange={inspector.change}
-            onBindFactor={bindFactorOnNode}
+            onCreateFactor={createFactor}
             onDelete={requestDeleteNode}
             onClose={closeInspector}
           />
@@ -2643,7 +2530,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
               fetchPromptPreview={fetchPromptPreview}
               nodeRun={latestNodeRuns?.[selectedNode.id]}
               onChange={inspector.change}
-              onBindFactor={bindFactorOnNode}
+              onCreateFactor={createFactor}
               onDelete={requestDeleteNode}
               onClose={closeInspector}
             />
@@ -2742,7 +2629,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
           revealHiddenServers={revealsHiddenMcpServers(nodes)}
           promptScopeFor={promptScopeFor}
           onSave={(factor, field) => {
-            if (field) return createFactorMutation.mutateAsync({ factor, field })
+            if (field) return createFactor(factor, field)
           }}
         />
       )}
@@ -2754,35 +2641,17 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         initialFieldPath={patternFactorFieldPath}
         factors={factors}
         onClose={() => setPatternFactorNodeId(null)}
-        onSave={async (factor, fieldPath, ownerId, previousName) => {
-          if (experimentLocked) throw new Error('Unlock the experiment before editing factors.')
-          const fresh = await experimentsApi.get(experimentId!)
-          const existing = fresh.design_spec?.factors ?? []
-          if (existing.some((candidate) => candidate.name === factor.name && candidate.name !== previousName)) throw new Error('A factor with this name already exists.')
-          const conflict = patternFactorConflict(patternFactorNodeId, fieldPath, nodes, edges, fieldPath === PATTERN_FACTOR_PATH ? ownerId : undefined)
-          if (conflict) throw new Error(conflict)
-          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...existing.filter((candidate) => candidate.name !== previousName), factor] } })
-          if (previousName) renameFactorBindings(previousName, factor.name)
-          if (fieldPath === PATTERN_FACTOR_PATH) setNodes((current) => graphWithSharedFactor({ nodes: current as unknown as ProtocolNode[], edges }, patternFactorNodeId, 'pattern', factor).nodes as unknown as Node[])
-          else bindFactorOnNode(ownerId, fieldPath, factor.name)
-          setNodes((current) => graphWithFactorBaseline({ nodes: current as unknown as ProtocolNode[], edges: [] }, factor.name, factor.levels[0]).nodes as unknown as Node[])
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
-        onRemove={async (name, fieldPath, ownerId) => {
-          if (experimentLocked) throw new Error('Unlock the experiment before editing factors.')
-          const fresh = await experimentsApi.get(experimentId!)
-          const shared = fieldPath !== PATTERN_FACTOR_PATH && nodes.some((node) => Object.entries(node.data.factor_bindings as Record<string, string> | undefined ?? {}).some(([path, factorName]) => factorName === name && (node.id !== ownerId || path !== fieldPath)))
-          if (!shared) await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
-          setNodes((current) => current.map((node) => {
-            if (fieldPath === PATTERN_FACTOR_PATH ? (node.data.factor_bindings as Record<string, string> | undefined)?.[PATTERN_FACTOR_PATH] !== name : node.id !== ownerId) return node
-            const data: Record<string, unknown> = { ...node.data, factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string> ?? {}).filter(([path]) => path !== fieldPath)) }
-            if (fieldPath === PATTERN_FACTOR_PATH) delete data.pattern_override
-            return { ...node, data }
-          }))
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
+        onSave={(factor, fieldPath, ownerId, previousName) => saveFactor({
+          factor,
+          previousName,
+          conflict: () => patternFactorConflict(patternFactorNodeId, fieldPath, nodes, edges, fieldPath === PATTERN_FACTOR_PATH ? ownerId : undefined),
+          bind: (current) => withBaseline(factor.name, factor.levels[0])((fieldPath === PATTERN_FACTOR_PATH
+            ? withSharedFactor(patternFactorNodeId, 'pattern', factor, edges)
+            : withBinding(ownerId, fieldPath, factor.name))(current)),
+        })}
+        onRemove={(name, fieldPath, ownerId) => (fieldPath === PATTERN_FACTOR_PATH
+          ? removeFactor({ name, detach: withoutFactor(name, edges) })
+          : removeFactor({ name, keepDeclared: isFactorUsedElsewhere(name, ownerId, fieldPath), detach: withoutBinding(ownerId, fieldPath) }))}
       />}
       {agentFactorNodeId && nodes.some((node) => node.id === agentFactorNodeId && node.type === 'agent') && <AgentFactorDialog
         key={`${agentFactorNodeId}:${agentFactorFieldPath}`}
@@ -2791,29 +2660,18 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         initialFieldPath={agentFactorFieldPath}
         referenceScope={promptScopeFor(agentFactorNodeId)}
         onClose={() => setAgentFactorNodeId(null)}
-        onSave={async (factor, fieldPath, previousName) => {
-          const fresh = await experimentsApi.get(experimentId!)
-          const existing = fresh.design_spec?.factors ?? []
-          if (existing.some((candidate) => candidate.name === factor.name && candidate.name !== previousName)) throw new Error('A factor with this name already exists.')
-          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...existing.filter((candidate) => candidate.name !== previousName), factor] } })
-          if (previousName) renameFactorBindings(previousName, factor.name)
-          bindFactorOnNode(agentFactorNodeId, fieldPath, factor.name)
-          if (fieldPath === 'active') {
-            // Legacy nodes omit active; make the bound field explicit without
-            // changing its current state to the factor's Disabled level.
-            setNodes((current) => current.map((node) => (node.data.factor_bindings as Record<string, string> | undefined)?.active === factor.name ? { ...node, data: { ...node.data, active: node.data.active ?? true } } : node))
-          } else setNodes((current) => graphWithFactorBaseline({ nodes: current as unknown as ProtocolNode[], edges: [] }, factor.name, factor.levels[0]).nodes as unknown as Node[])
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
-        onRemove={async (name, fieldPath) => {
-          const fresh = await experimentsApi.get(experimentId!)
-          const shared = nodes.some((node) => Object.entries(node.data.factor_bindings as Record<string, string> ?? {}).some(([path, factorName]) => factorName === name && (node.id !== agentFactorNodeId || path !== fieldPath)))
-          if (!shared) await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
-          setNodes((current) => current.map((node) => node.id === agentFactorNodeId ? { ...node, data: { ...node.data, factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string> ?? {}).filter(([path]) => path !== fieldPath)) } } : node))
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
+        onSave={(factor, fieldPath, previousName) => saveFactor({
+          factor,
+          previousName,
+          bind: fieldPath === 'active'
+            ? withBinding(agentFactorNodeId, fieldPath, factor.name, keepActive)
+            : (current) => withBaseline(factor.name, factor.levels[0])(withBinding(agentFactorNodeId, fieldPath, factor.name)(current)),
+        })}
+        onRemove={(name, fieldPath) => removeFactor({
+          name,
+          keepDeclared: isFactorUsedElsewhere(name, agentFactorNodeId, fieldPath),
+          detach: withoutBinding(agentFactorNodeId, fieldPath),
+        })}
       />}
       {modelFactorNodeId && nodes.some((node) => node.id === modelFactorNodeId) && <ModelFactorDialog
         key={`${modelFactorNodeId}:${modelFactorFieldPath}:${modelFactorLevelIndex}`}
@@ -2823,28 +2681,22 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         initialLevelIndex={modelFactorLevelIndex}
         factors={factors}
         onClose={() => setModelFactorNodeId(null)}
-        onSave={async (factor, fieldPath, previousName) => {
-          const fresh = await experimentsApi.get(experimentId!)
-          const existing = fresh.design_spec?.factors ?? []
-          if (existing.some((candidate) => candidate.name === factor.name && candidate.name !== previousName)) throw new Error('A factor with this name already exists.')
-          const bindings = nodes.find((node) => node.id === modelFactorNodeId)?.data.factor_bindings as Record<string, string> | undefined
-          if (fieldPath === 'config' ? Object.keys(bindings ?? {}).some((key) => key.startsWith('config.')) : !!bindings?.config) throw new Error('Remove the conflicting model factor binding first.')
-          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...existing.filter((candidate) => candidate.name !== previousName), factor] } })
-          if (previousName) renameFactorBindings(previousName, factor.name)
-          bindFactorOnNode(modelFactorNodeId, fieldPath, factor.name)
-          // Apply the first level to every binding, including the newly added one.
-          setNodes((current) => graphWithFactorBaseline({ nodes: current as unknown as ProtocolNode[], edges: [] }, factor.name, factor.levels[0]).nodes as unknown as Node[])
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
-        onRemove={async (name, fieldPath) => {
-          const fresh = await experimentsApi.get(experimentId!)
-          const shared = nodes.some((node) => Object.entries(node.data.factor_bindings as Record<string, string> | undefined ?? {}).some(([path, factorName]) => factorName === name && (node.id !== modelFactorNodeId || path !== fieldPath)))
-          if (!shared) await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
-          setNodes((current) => current.map((node) => node.id === modelFactorNodeId ? { ...node, data: { ...node.data, factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string> ?? {}).filter(([path]) => path !== fieldPath)) } } : node))
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
+        onSave={(factor, fieldPath, previousName) => saveFactor({
+          factor,
+          previousName,
+          conflict: () => {
+            const bindings = nodes.find((node) => node.id === modelFactorNodeId)?.data.factor_bindings as Record<string, string> | undefined
+            return (fieldPath === 'config' ? Object.keys(bindings ?? {}).some((key) => key.startsWith('config.')) : !!bindings?.config)
+              ? 'Remove the conflicting model factor binding first.' : null
+          },
+          // The first level goes to every binding, including the one just added.
+          bind: (current) => withBaseline(factor.name, factor.levels[0])(withBinding(modelFactorNodeId, fieldPath, factor.name)(current)),
+        })}
+        onRemove={(name, fieldPath) => removeFactor({
+          name,
+          keepDeclared: isFactorUsedElsewhere(name, modelFactorNodeId, fieldPath),
+          detach: withoutBinding(modelFactorNodeId, fieldPath),
+        })}
       />}
       {subAgentFactorNodeId && <SubAgentFactorDialog
         key={subAgentFactorNodeId}
@@ -2853,37 +2705,16 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         graph={toPersistedGraph(nodes, edges)}
         factors={factors}
         onClose={() => setSubAgentFactorNodeId(null)}
-        onSave={async (factor, ownerId, previousName) => {
-          const fresh = await experimentsApi.get(experimentId!)
+        onSave={(factor, ownerId, previousName) => {
           const graph = toPersistedGraph(nodes, edges)
-          const conflict = subAgentFactorConflict(graph, fresh.design_spec?.factors ?? [], subAgentFactorNodeId, factor.level_type as 'boolean' | 'sub_agent_selection' | 'sub_agent_toggle', ownerId)
-          if (conflict) throw new Error(conflict)
-          if ((fresh.design_spec?.factors ?? []).some((existing) => existing.name === factor.name && existing.name !== previousName)) throw new Error('A factor with this name already exists.')
-          const next = factor.level_type === 'boolean' ? factor : reconcileSubAgentFactor(factor, toPersistedGraph(nodes, edges), ownerId)
-          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...(fresh.design_spec?.factors ?? []).filter((existing) => existing.name !== previousName), next] } })
-          if (previousName) {
-            renameFactorBindings(previousName, next.name)
-            if (next.level_type !== 'boolean') setFactorBaseline(next.name, next.levels[0])
-          }
-          setNodes((current) => next.level_type === 'boolean' ? current.map((node) => node.id === ownerId ? { ...node, data: {
-            ...node.data,
-            active: node.data.active ?? true,
-            factor_bindings: { ...(node.data.factor_bindings as Record<string, string> | undefined), active: next.name },
-          } } : node) : graphWithSharedFactor({ nodes: current as unknown as ProtocolNode[], edges }, subAgentFactorNodeId, 'sub_agent', next).nodes as unknown as Node[])
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
+          const next = factor.level_type === 'boolean' ? factor : reconcileSubAgentFactor(factor, graph, ownerId)
+          return saveConnectorFactor({
+            kind: 'sub_agent', nodeId: subAgentFactorNodeId, factor: next, previousName,
+            conflict: (declared) => subAgentFactorConflict(graph, declared, subAgentFactorNodeId, factor.level_type as 'boolean' | 'sub_agent_selection' | 'sub_agent_toggle', ownerId),
+            individual: next.level_type === 'boolean' ? withBinding(ownerId, 'active', next.name, keepActive) : null,
+          })
         }}
-        onRemove={async (name) => {
-          const fresh = await experimentsApi.get(experimentId!)
-          const graph = toPersistedGraph(nodes, edges)
-          const individual = graph.nodes.find((node) => node.id === subAgentFactorNodeId)?.data.factor_bindings?.['active'] === name
-          const shared = individual && graph.nodes.some((node) => node.id !== subAgentFactorNodeId && Object.values(node.data.factor_bindings ?? {}).includes(name))
-          if (!shared) await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
-          if (individual) setNodes((current) => current.map((node) => node.id === subAgentFactorNodeId ? { ...node, data: { ...node.data, factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string>).filter(([path]) => path !== 'active')) } } : node))
-          else removeFactorBindings(name)
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
+        onRemove={(name) => removeConnectorFactor(subAgentFactorNodeId, name, 'active')}
       />}
       {memoryFactorNode && <MemoryFactorDialog
         key={memoryFactorNode.id}
@@ -2892,44 +2723,21 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         factors={factors}
         initialPath={connectorFactorChoice?.memoryPath}
         onClose={() => setMemoryFactorNodeId(null)}
-        onSave={async (path, factor, previousName) => {
-          if (experimentLocked) throw new Error('Unlock the experiment before editing factors.')
-          const fresh = await experimentsApi.get(experimentId!)
-          const existing = fresh.design_spec?.factors ?? []
-          if (existing.some((candidate) => candidate.name === factor.name && candidate.name !== previousName)) throw new Error('A factor with this name already exists.')
-          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...existing.filter((candidate) => candidate.name !== previousName), factor] } })
-          if (previousName) renameFactorBindings(previousName, factor.name)
-          setNodes((current) => current.map((node) => {
-            if (node.id !== memoryFactorNode.id) return node
-            const data = node.data as MemoryNodeData
-            return { ...node, data: {
-              ...data,
-              config: { ...data.config, enabled: path === 'config.preset' || (data.config.enabled ?? true) },
-              factor_bindings: { ...data.factor_bindings, [path]: factor.name },
-            } }
-          }))
-          if (factor.level_type === 'string') setFactorBaseline(factor.name, factor.levels[0])
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
-        onRemove={async (path, name) => {
-          if (experimentLocked) throw new Error('Unlock the experiment before editing factors.')
-          const shared = nodes.some((node) => Object.entries((node.data.factor_bindings as Record<string, string> | undefined) ?? {})
-            .some(([field, factorName]) => factorName === name && (node.id !== memoryFactorNode.id || field !== path)))
-          if (!shared) {
-            const fresh = await experimentsApi.get(experimentId!)
-            await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
-          }
-          setNodes((current) => current.map((node) => {
-            if (node.id !== memoryFactorNode.id) return node
-            const data = node.data as MemoryNodeData
-            const bindings = { ...data.factor_bindings }
-            delete bindings[path]
-            return { ...node, data: { ...data, factor_bindings: bindings } }
-          }))
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
+        onSave={(path, factor, previousName) => saveFactor({
+          factor,
+          previousName,
+          bind: (current) => {
+            const bound = withBinding(memoryFactorNode.id, path, factor.name, (data) => ({
+              config: { ...(data.config as object), enabled: path === 'config.preset' || ((data as MemoryNodeData).config.enabled ?? true) },
+            }))(current)
+            return factor.level_type === 'string' ? withBaseline(factor.name, factor.levels[0])(bound) : bound
+          },
+        })}
+        onRemove={(path, name) => removeFactor({
+          name,
+          keepDeclared: isFactorUsedElsewhere(name, memoryFactorNode.id, path),
+          detach: withoutBinding(memoryFactorNode.id, path),
+        })}
       />}
       {skillFactorNodeId && <SkillFactorDialog
         key={skillFactorNodeId}
@@ -2938,37 +2746,16 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         graph={toPersistedGraph(nodes, edges)}
         factors={factors}
         onClose={() => setSkillFactorNodeId(null)}
-        onSave={async (factor, ownerId, previousName) => {
-          const fresh = await experimentsApi.get(experimentId!)
+        onSave={(factor, ownerId, previousName) => {
           const graph = toPersistedGraph(nodes, edges)
-          const conflict = skillFactorConflict(graph, fresh.design_spec?.factors ?? [], skillFactorNodeId, factor.level_type as 'boolean' | 'skill_selection' | 'skill_toggle', ownerId)
-          if (conflict) throw new Error(conflict)
-          if ((fresh.design_spec?.factors ?? []).some((existing) => existing.name === factor.name && existing.name !== previousName)) throw new Error('A factor with this name already exists.')
-          const next = factor.level_type === 'boolean' ? factor : reconcileSkillFactor(factor, toPersistedGraph(nodes, edges), ownerId)
-          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...(fresh.design_spec?.factors ?? []).filter((existing) => existing.name !== previousName), next] } })
-          if (previousName) {
-            renameFactorBindings(previousName, next.name)
-            if (next.level_type !== 'boolean') setFactorBaseline(next.name, next.levels[0])
-          }
-          setNodes((current) => next.level_type === 'boolean' ? current.map((node) => node.id === ownerId ? { ...node, data: {
-            ...node.data,
-            config: { ...(node.data.config as object), enabled: (node.data.config as { enabled?: boolean })?.enabled ?? true },
-            factor_bindings: { ...(node.data.factor_bindings as Record<string, string> | undefined), 'config.enabled': next.name },
-          } } : node) : graphWithSharedFactor({ nodes: current as unknown as ProtocolNode[], edges }, skillFactorNodeId, 'skill', next).nodes as unknown as Node[])
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
+          const next = factor.level_type === 'boolean' ? factor : reconcileSkillFactor(factor, graph, ownerId)
+          return saveConnectorFactor({
+            kind: 'skill', nodeId: skillFactorNodeId, factor: next, previousName,
+            conflict: (declared) => skillFactorConflict(graph, declared, skillFactorNodeId, factor.level_type as 'boolean' | 'skill_selection' | 'skill_toggle', ownerId),
+            individual: next.level_type === 'boolean' ? withBinding(ownerId, 'config.enabled', next.name, keepEnabled) : null,
+          })
         }}
-        onRemove={async (name) => {
-          const fresh = await experimentsApi.get(experimentId!)
-          const graph = toPersistedGraph(nodes, edges)
-          const individual = graph.nodes.find((node) => node.id === skillFactorNodeId)?.data.factor_bindings?.['config.enabled'] === name
-          const shared = individual && graph.nodes.some((node) => node.id !== skillFactorNodeId && Object.values(node.data.factor_bindings ?? {}).includes(name))
-          if (!shared) await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
-          if (individual) setNodes((current) => current.map((node) => node.id === skillFactorNodeId ? { ...node, data: { ...node.data, factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string>).filter(([path]) => path !== 'config.enabled')) } } : node))
-          else removeFactorBindings(name)
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
+        onRemove={(name) => removeConnectorFactor(skillFactorNodeId, name, 'config.enabled')}
       />}
       {toolFactorNodeId && <ToolFactorDialog
         key={toolFactorNodeId}
@@ -2977,38 +2764,21 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         graph={toPersistedGraph(nodes, edges)}
         factors={factors}
         onClose={() => setToolFactorNodeId(null)}
-        onSave={async (factor, ownerId, previousName) => {
-          const fresh = await experimentsApi.get(experimentId!)
+        onSave={(factor, ownerId, previousName) => {
           const graph = toPersistedGraph(nodes, edges)
-          const conflict = toolFactorConflict(graph, fresh.design_spec?.factors ?? [], toolFactorNodeId, factor.level_type as ToolFactorMode, ownerId)
-          if (conflict) throw new Error(conflict)
-          if ((fresh.design_spec?.factors ?? []).some((existing) => existing.name === factor.name && existing.name !== previousName)) throw new Error('A factor with this name already exists.')
-          const next = isIndividualToolMode(factor.level_type as ToolFactorMode) ? factor : reconcileToolFactor(factor, toPersistedGraph(nodes, edges), ownerId)
-          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...(fresh.design_spec?.factors ?? []).filter((existing) => existing.name !== previousName), next] } })
-          if (previousName) {
-            renameFactorBindings(previousName, next.name)
-            if (next.level_type !== 'boolean') setFactorBaseline(next.name, next.levels[0])
-          }
-          setNodes((current) => isIndividualToolMode(next.level_type as ToolFactorMode) ? current.map((node) => node.id === ownerId ? { ...node, data: {
-            ...node.data,
-            ...(next.level_type === 'boolean' ? { config: { ...(node.data.config as object), enabled: (node.data.config as { enabled?: boolean })?.enabled ?? true } } : next.level_type === 'tool_names' ? { config: { ...(node.data.config as object), tool_names: next.levels[0] ?? [] } } : { tool_selection: next.levels[0] ?? [], tool_factor_mode: next.level_type }),
-            factor_bindings: { ...(node.data.factor_bindings as Record<string, string> | undefined), [toolFactorPath(next.level_type as ToolFactorMode)]: next.name },
-          } } : node) : graphWithSharedFactor({ nodes: current as unknown as ProtocolNode[], edges }, toolFactorNodeId, 'tool', next).nodes as unknown as Node[])
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
+          const next = isIndividualToolMode(factor.level_type as ToolFactorMode) ? factor : reconcileToolFactor(factor, graph, ownerId)
+          return saveConnectorFactor({
+            kind: 'tool', nodeId: toolFactorNodeId, factor: next, previousName,
+            conflict: (declared) => toolFactorConflict(graph, declared, toolFactorNodeId, factor.level_type as ToolFactorMode, ownerId),
+            individual: isIndividualToolMode(next.level_type as ToolFactorMode)
+              ? withBinding(ownerId, toolFactorPath(next.level_type as ToolFactorMode), next.name, (data) => (
+                next.level_type === 'boolean' ? keepEnabled(data)
+                  : next.level_type === 'tool_names' ? { config: { ...(data.config as object), tool_names: next.levels[0] ?? [] } }
+                    : { tool_selection: next.levels[0] ?? [], tool_factor_mode: next.level_type }))
+              : null,
+          })
         }}
-        onRemove={async (name) => {
-          const fresh = await experimentsApi.get(experimentId!)
-          const graph = toPersistedGraph(nodes, edges)
-          const individualPath = Object.entries(graph.nodes.find((node) => node.id === toolFactorNodeId)?.data.factor_bindings ?? {}).find(([, value]) => value === name)?.[0]
-          const individual = !!individualPath
-          const shared = individual && graph.nodes.some((node) => node.id !== toolFactorNodeId && Object.values(node.data.factor_bindings ?? {}).includes(name))
-          if (!shared) await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
-          if (individual) setNodes((current) => current.map((node) => node.id === toolFactorNodeId ? { ...node, data: { ...node.data, factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string>).filter(([path]) => path !== individualPath)) } } : node))
-          else removeFactorBindings(name)
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
+        onRemove={(name) => removeConnectorFactor(toolFactorNodeId, name)}
       />}
       {scriptFactorNodeId && <ScriptFactorDialog
         key={scriptFactorNodeId}
@@ -3017,38 +2787,19 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         graph={toPersistedGraph(nodes, edges)}
         factors={factors}
         onClose={() => setScriptFactorNodeId(null)}
-        onSave={async (factor, ownerId, previousName) => {
-          const fresh = await experimentsApi.get(experimentId!)
+        onSave={(factor, ownerId, previousName) => {
           const graph = toPersistedGraph(nodes, edges)
-          const conflict = scriptFactorConflict(graph, fresh.design_spec?.factors ?? [], scriptFactorNodeId, factor.level_type as ScriptFactorMode, ownerId)
-          if (conflict) throw new Error(conflict)
-          if ((fresh.design_spec?.factors ?? []).some((existing) => existing.name === factor.name && existing.name !== previousName)) throw new Error('A factor with this name already exists.')
-          const next = isIndividualScriptMode(factor.level_type as ScriptFactorMode) ? factor : reconcileScriptFactor(factor, toPersistedGraph(nodes, edges), ownerId)
-          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...(fresh.design_spec?.factors ?? []).filter((existing) => existing.name !== previousName), next] } })
-          if (previousName) {
-            renameFactorBindings(previousName, next.name)
-            if (next.level_type !== 'boolean') setFactorBaseline(next.name, next.levels[0])
-          }
-          setNodes((current) => isIndividualScriptMode(next.level_type as ScriptFactorMode) ? current.map((node) => node.id === ownerId ? { ...node, data: {
-            ...node.data,
-            ...(next.level_type === 'boolean' ? { config: { ...(node.data.config as object), enabled: (node.data.config as { enabled?: boolean })?.enabled ?? true } } : { script_selection: next.levels[0] ?? [], script_factor_mode: next.level_type }),
-            factor_bindings: { ...(node.data.factor_bindings as Record<string, string> | undefined), [scriptFactorPath(next.level_type as ScriptFactorMode)]: next.name },
-          } } : node) : graphWithSharedFactor({ nodes: current as unknown as ProtocolNode[], edges }, scriptFactorNodeId, 'script', next).nodes as unknown as Node[])
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
+          const next = isIndividualScriptMode(factor.level_type as ScriptFactorMode) ? factor : reconcileScriptFactor(factor, graph, ownerId)
+          return saveConnectorFactor({
+            kind: 'script', nodeId: scriptFactorNodeId, factor: next, previousName,
+            conflict: (declared) => scriptFactorConflict(graph, declared, scriptFactorNodeId, factor.level_type as ScriptFactorMode, ownerId),
+            individual: isIndividualScriptMode(next.level_type as ScriptFactorMode)
+              ? withBinding(ownerId, scriptFactorPath(next.level_type as ScriptFactorMode), next.name, (data) => (
+                next.level_type === 'boolean' ? keepEnabled(data) : { script_selection: next.levels[0] ?? [], script_factor_mode: next.level_type }))
+              : null,
+          })
         }}
-        onRemove={async (name) => {
-          const fresh = await experimentsApi.get(experimentId!)
-          const graph = toPersistedGraph(nodes, edges)
-          const individualPath = Object.entries(graph.nodes.find((node) => node.id === scriptFactorNodeId)?.data.factor_bindings ?? {}).find(([, value]) => value === name)?.[0]
-          const individual = !!individualPath
-          const shared = individual && graph.nodes.some((node) => node.id !== scriptFactorNodeId && Object.values(node.data.factor_bindings ?? {}).includes(name))
-          if (!shared) await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
-          if (individual) setNodes((current) => current.map((node) => node.id === scriptFactorNodeId ? { ...node, data: { ...node.data, factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string>).filter(([path]) => path !== individualPath)) } } : node))
-          else removeFactorBindings(name)
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
+        onRemove={(name) => removeConnectorFactor(scriptFactorNodeId, name)}
       />}
       {knowledgeFactorNodeId && <KnowledgeFactorDialog
         key={knowledgeFactorNodeId}
@@ -3057,37 +2808,16 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         graph={toPersistedGraph(nodes, edges)}
         factors={factors}
         onClose={() => setKnowledgeFactorNodeId(null)}
-        onSave={async (factor, ownerId, previousName) => {
-          const fresh = await experimentsApi.get(experimentId!)
+        onSave={(factor, ownerId, previousName) => {
           const graph = toPersistedGraph(nodes, edges)
-          const conflict = knowledgeFactorConflict(graph, fresh.design_spec?.factors ?? [], knowledgeFactorNodeId, factor.level_type as 'boolean' | 'knowledge_selection' | 'knowledge_toggle', ownerId)
-          if (conflict) throw new Error(conflict)
-          if ((fresh.design_spec?.factors ?? []).some((existing) => existing.name === factor.name && existing.name !== previousName)) throw new Error('A factor with this name already exists.')
-          const next = factor.level_type === 'boolean' ? factor : reconcileKnowledgeFactor(factor, toPersistedGraph(nodes, edges), ownerId)
-          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...(fresh.design_spec?.factors ?? []).filter((existing) => existing.name !== previousName), next] } })
-          if (previousName) {
-            renameFactorBindings(previousName, next.name)
-            if (next.level_type !== 'boolean') setFactorBaseline(next.name, next.levels[0])
-          }
-          setNodes((current) => next.level_type === 'boolean' ? current.map((node) => node.id === ownerId ? { ...node, data: {
-            ...node.data,
-            config: { ...(node.data.config as object), enabled: (node.data.config as { enabled?: boolean })?.enabled ?? true },
-            factor_bindings: { ...(node.data.factor_bindings as Record<string, string> | undefined), 'config.enabled': next.name },
-          } } : node) : graphWithSharedFactor({ nodes: current as unknown as ProtocolNode[], edges }, knowledgeFactorNodeId, 'knowledge', next).nodes as unknown as Node[])
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
+          const next = factor.level_type === 'boolean' ? factor : reconcileKnowledgeFactor(factor, graph, ownerId)
+          return saveConnectorFactor({
+            kind: 'knowledge', nodeId: knowledgeFactorNodeId, factor: next, previousName,
+            conflict: (declared) => knowledgeFactorConflict(graph, declared, knowledgeFactorNodeId, factor.level_type as 'boolean' | 'knowledge_selection' | 'knowledge_toggle', ownerId),
+            individual: next.level_type === 'boolean' ? withBinding(ownerId, 'config.enabled', next.name, keepEnabled) : null,
+          })
         }}
-        onRemove={async (name) => {
-          const fresh = await experimentsApi.get(experimentId!)
-          const graph = toPersistedGraph(nodes, edges)
-          const individual = graph.nodes.find((node) => node.id === knowledgeFactorNodeId)?.data.factor_bindings?.['config.enabled'] === name
-          const shared = individual && graph.nodes.some((node) => node.id !== knowledgeFactorNodeId && Object.values(node.data.factor_bindings ?? {}).includes(name))
-          if (!shared) await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
-          if (individual) setNodes((current) => current.map((node) => node.id === knowledgeFactorNodeId ? { ...node, data: { ...node.data, factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string>).filter(([path]) => path !== 'config.enabled')) } } : node))
-          else removeFactorBindings(name)
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
+        onRemove={(name) => removeConnectorFactor(knowledgeFactorNodeId, name, 'config.enabled')}
       />}
       {datasetFactorNodeId && <DatasetFactorDialog
         key={datasetFactorNodeId}
@@ -3096,38 +2826,16 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         graph={toPersistedGraph(nodes, edges)}
         factors={factors}
         onClose={() => setDatasetFactorNodeId(null)}
-        onSave={async (factor, ownerId, previousName) => {
-          const fresh = await experimentsApi.get(experimentId!)
+        onSave={(factor, ownerId, previousName) => {
           const graph = toPersistedGraph(nodes, edges)
-          const conflict = datasetFactorConflict(graph, fresh.design_spec?.factors ?? [], datasetFactorNodeId, factor.level_type as 'boolean' | 'dataset_selection' | 'dataset_toggle', ownerId)
-          if (conflict) throw new Error(conflict)
-          if ((fresh.design_spec?.factors ?? []).some((existing) => existing.name === factor.name && existing.name !== previousName)) throw new Error('A factor with this name already exists.')
-          const next = factor.level_type === 'boolean' ? factor : reconcileDatasetFactor(factor, toPersistedGraph(nodes, edges), ownerId)
-          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...(fresh.design_spec?.factors ?? []).filter((existing) => existing.name !== previousName), next] } })
-          if (previousName) {
-            renameFactorBindings(previousName, next.name)
-            if (next.level_type !== 'boolean') setFactorBaseline(next.name, next.levels[0])
-          }
-          setNodes((current) => next.level_type === 'boolean' ? current.map((node) => node.id === ownerId ? { ...node, data: {
-            ...node.data,
-            config: { ...(node.data.config as object), enabled: (node.data.config as { enabled?: boolean })?.enabled ?? true },
-            factor_bindings: { ...(node.data.factor_bindings as Record<string, string> | undefined), 'config.enabled': next.name },
-          } } : node) : graphWithSharedFactor({ nodes: current as unknown as ProtocolNode[], edges }, datasetFactorNodeId, 'dataset', next).nodes as unknown as Node[])
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
+          const next = factor.level_type === 'boolean' ? factor : reconcileDatasetFactor(factor, graph, ownerId)
+          return saveConnectorFactor({
+            kind: 'dataset', nodeId: datasetFactorNodeId, factor: next, previousName,
+            conflict: (declared) => datasetFactorConflict(graph, declared, datasetFactorNodeId, factor.level_type as 'boolean' | 'dataset_selection' | 'dataset_toggle', ownerId),
+            individual: next.level_type === 'boolean' ? withBinding(ownerId, 'config.enabled', next.name, keepEnabled) : null,
+          })
         }}
-        onRemove={async (name) => {
-          const fresh = await experimentsApi.get(experimentId!)
-          const graph = toPersistedGraph(nodes, edges)
-          const individualPath = Object.entries(graph.nodes.find((node) => node.id === datasetFactorNodeId)?.data.factor_bindings ?? {}).find(([, factorName]) => factorName === name)?.[0]
-          const individual = !!individualPath
-          const shared = individual && graph.nodes.some((node) => node.id !== datasetFactorNodeId && Object.values(node.data.factor_bindings ?? {}).includes(name))
-          if (!shared) await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
-          if (individual) setNodes((current) => current.map((node) => node.id === datasetFactorNodeId ? { ...node, data: { ...node.data, factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string>).filter(([path]) => path !== individualPath)) } } : node))
-          else removeFactorBindings(name)
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
+        onRemove={(name) => removeConnectorFactor(datasetFactorNodeId, name)}
       />}
       {personaFactorNodeId && <PersonaFactorDialog
         key={personaFactorNodeId}
@@ -3136,37 +2844,16 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         graph={toPersistedGraph(nodes, edges)}
         factors={factors}
         onClose={() => setPersonaFactorNodeId(null)}
-        onSave={async (factor, ownerId, previousName) => {
-          const fresh = await experimentsApi.get(experimentId!)
+        onSave={(factor, ownerId, previousName) => {
           const graph = toPersistedGraph(nodes, edges)
-          const conflict = personaFactorConflict(graph, fresh.design_spec?.factors ?? [], personaFactorNodeId, factor.level_type as 'boolean' | 'persona_selection' | 'persona_toggle', ownerId)
-          if (conflict) throw new Error(conflict)
-          if ((fresh.design_spec?.factors ?? []).some((existing) => existing.name === factor.name && existing.name !== previousName)) throw new Error('A factor with this name already exists.')
-          const next = factor.level_type === 'boolean' ? factor : reconcilePersonaFactor(factor, toPersistedGraph(nodes, edges), ownerId)
-          await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: [...(fresh.design_spec?.factors ?? []).filter((existing) => existing.name !== previousName), next] } })
-          if (previousName) {
-            renameFactorBindings(previousName, next.name)
-            if (next.level_type !== 'boolean') setFactorBaseline(next.name, next.levels[0])
-          }
-          setNodes((current) => next.level_type === 'boolean' ? current.map((node) => node.id === ownerId ? { ...node, data: {
-            ...node.data,
-            config: { ...(node.data.config as object), enabled: (node.data.config as { enabled?: boolean })?.enabled ?? true },
-            factor_bindings: { ...(node.data.factor_bindings as Record<string, string> | undefined), 'config.enabled': next.name },
-          } } : node) : graphWithSharedFactor({ nodes: current as unknown as ProtocolNode[], edges }, personaFactorNodeId, 'persona', next).nodes as unknown as Node[])
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
+          const next = factor.level_type === 'boolean' ? factor : reconcilePersonaFactor(factor, graph, ownerId)
+          return saveConnectorFactor({
+            kind: 'persona', nodeId: personaFactorNodeId, factor: next, previousName,
+            conflict: (declared) => personaFactorConflict(graph, declared, personaFactorNodeId, factor.level_type as 'boolean' | 'persona_selection' | 'persona_toggle', ownerId),
+            individual: next.level_type === 'boolean' ? withBinding(ownerId, 'config.enabled', next.name, keepEnabled) : null,
+          })
         }}
-        onRemove={async (name) => {
-          const fresh = await experimentsApi.get(experimentId!)
-          const graph = toPersistedGraph(nodes, edges)
-          const individual = graph.nodes.find((node) => node.id === personaFactorNodeId)?.data.factor_bindings?.['config.enabled'] === name
-          const shared = individual && graph.nodes.some((node) => node.id !== personaFactorNodeId && Object.values(node.data.factor_bindings ?? {}).includes(name))
-          if (!shared) await experimentsApi.update(experimentId!, { design_spec: { ...fresh.design_spec, factors: (fresh.design_spec?.factors ?? []).filter((factor) => factor.name !== name) } })
-          if (individual) setNodes((current) => current.map((node) => node.id === personaFactorNodeId ? { ...node, data: { ...node.data, factor_bindings: Object.fromEntries(Object.entries(node.data.factor_bindings as Record<string, string>).filter(([path]) => path !== 'config.enabled')) } } : node))
-          else removeFactorBindings(name)
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-          queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-        }}
+        onRemove={(name) => removeConnectorFactor(personaFactorNodeId, name, 'config.enabled')}
       />}
       {editingFactor && (
         <FactorEditorDialog
@@ -3180,7 +2867,11 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
           revealHiddenServers={revealsHiddenMcpServers(nodes)}
           boundField={factorBoundField(nodes, editingFactor.name)}
           promptScopeFor={promptScopeFor}
-          onSave={(next) => editFactorMutation.mutateAsync({ oldName: editingFactor.name, next })}
+          onSave={(next) => saveFactor({
+            factor: next,
+            previousName: editingFactor.name,
+            bind: next.level_type !== 'boolean' && next.levels.length > 0 ? withBaseline(next.name, next.levels[0]) : (current) => current,
+          })}
         />
       )}
     </NodeResourceIssuesProvider>

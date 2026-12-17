@@ -1,9 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { Node } from '@xyflow/react'
-import { useLeaveGuard } from '@/lib/leaveGuard'
 import { canonicalJson } from '@/lib/protocolGraph'
 import { useUnloadWarning } from '@/lib/useUnloadWarning'
 import { mergeNodeDraft, nodeDraftError } from './nodeDraft'
+import { useLeavePrompt } from './useLeavePrompt'
 
 type NodeData = Node['data']
 
@@ -21,11 +21,6 @@ export interface NodeInspectorSession {
   leave: (action: () => void) => void
   leaving: boolean
   resolveLeave: (choice: 'save' | 'discard' | 'stay') => void
-}
-
-interface PendingLeave {
-  go: () => void
-  stay: () => void
 }
 
 const SessionContext = createContext<NodeInspectorSession | null>(null)
@@ -53,28 +48,12 @@ export function useNodeInspectorDraft({ node, locked, commit, onClose }: {
   const [stored, setStored] = useState<{ nodeId: string; base: NodeData; data: NodeData } | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [leaving, setLeaving] = useState(false)
-  const pendingLeaveRef = useRef<PendingLeave | null>(null)
-  const setPendingLeave = useCallback((next: PendingLeave | null) => {
-    const previous = pendingLeaveRef.current
-    pendingLeaveRef.current = next
-    setLeaving(next !== null)
-    return previous
-  }, [])
   const draft = stored && stored.nodeId === node?.id ? stored : null
   const draftRef = useRef(draft)
   draftRef.current = draft
   const nodeRef = useRef(node)
   nodeRef.current = node
   const inFlightRef = useRef<Promise<boolean> | null>(null)
-
-  const nodeId = node?.id
-  useEffect(() => {
-    // Closing or switching nodes ends the edit, however it happened.
-    setStored(null)
-    setError(null)
-    return () => { setPendingLeave(null)?.stay() }
-  }, [nodeId, setPendingLeave])
 
   const data = useMemo(
     () => (draft && node ? mergeNodeDraft(draft.base, draft.data, node.data) : node?.data),
@@ -133,35 +112,24 @@ export function useNodeInspectorDraft({ node, locked, commit, onClose }: {
   }, [commit, locked, onClose])
 
   const dirty = draft !== null
-  const ask = useCallback((next: PendingLeave) => {
-    setPendingLeave(next)?.stay()
-  }, [setPendingLeave])
-  const leave = useCallback((action: () => void) => {
-    if (inFlightRef.current) return
-    if (draftRef.current) ask({ go: action, stay: () => undefined })
-    else action()
-  }, [ask])
-  const resolveLeave = useCallback((choice: 'save' | 'discard' | 'stay') => {
-    const pending = setPendingLeave(null)
-    if (!pending) return
-    if (choice === 'stay') pending.stay()
-    else if (choice === 'discard') {
+  const { leaving, leave, resolveLeave } = useLeavePrompt({
+    isDirty: () => draftRef.current !== null,
+    inFlight: () => inFlightRef.current,
+    save: () => save(() => undefined),
+    discard: () => {
       draftRef.current = null
       discard()
-      pending.go()
-    } else void save(() => undefined).then((saved) => (saved ? pending.go() : pending.stay()))
-  }, [discard, save, setPendingLeave])
-
-  // Leaving the page: an active save is waited for, unsaved edits are asked
-  // about, and a failed save keeps the user here with its error showing.
-  useLeaveGuard({
-    isBlocking: () => draftRef.current !== null || inFlightRef.current !== null,
-    beforeLeave: () => {
-      if (inFlightRef.current) return inFlightRef.current
-      if (!draftRef.current) return Promise.resolve(true)
-      return new Promise((resolve) => ask({ go: () => resolve(true), stay: () => resolve(false) }))
     },
   })
+
+  const nodeId = node?.id
+  useEffect(() => () => {
+    // Closing or switching nodes ends the edit, however it happened.
+    setStored(null)
+    setError(null)
+    resolveLeave('stay')
+  }, [nodeId, resolveLeave])
+
   useUnloadWarning(dirty || saving)
 
   const session = useMemo<NodeInspectorSession>(

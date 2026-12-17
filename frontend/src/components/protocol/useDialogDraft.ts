@@ -13,7 +13,7 @@ export function useDialogDraft<T>(initial: T, { open = true, sessionKey = '', si
   let current = state
   const newSession = (open && !state.open) || sessionKey !== state.sessionKey
   const acknowledged = state.dirty && signatureOf(state.draft) === signature
-  // Reconcile before autosave sees the draft; an effect would expose stale
+  // Reconcile during render; an effect would expose stale
   // state for one render after opening or receiving new props.
   if (newSession || acknowledged || (!state.dirty && signature !== state.signature)) {
     current = { draft: initial, signature, open, sessionKey, dirty: false }

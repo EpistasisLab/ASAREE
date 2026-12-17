@@ -21,6 +21,7 @@ import { useProtocolCanvasActions } from './ProtocolCanvasContext'
 import { RESIZE_HANDLE_CLASSNAME, useResizablePane } from './useResizablePane'
 import { experimentsApi } from '@/api/client'
 import { referenceLabel, seedPromptText } from '@/lib/promptReferences'
+import type { DesignFactor } from '@/types/experiments'
 import type { HandoffPeers, PromptReferenceScope } from '@/lib/promptReferences'
 import type { AgentNodeConfig, AgentNodeData, NodeRunState, PromptPreview, ProtocolNode } from '@/types/protocols'
 
@@ -72,7 +73,7 @@ export function AgentNodeInspector({
   previewGraph,
   nodeRun,
   onChange,
-  onBindFactor,
+  onCreateFactor,
   onDelete,
   onClose,
 }: {
@@ -99,9 +100,9 @@ export function AgentNodeInspector({
   fetchPromptPreview: (nodeId: string, rowIndex?: number) => Promise<PromptPreview>
   nodeRun?: NodeRunState
   onChange: (nodeId: string, data: AgentNodeData) => void
-  // The factor is already saved by the time it binds, so this goes straight to
-  // the canvas instead of into the inspector's draft.
-  onBindFactor: (nodeId: string, fieldPath: string, factorName: string) => void
+  // Writes the factor and its binding itself, so it bypasses the inspector's
+  // draft. FactorBindableField makes sure there are no unsaved edits first.
+  onCreateFactor: (factor: DesignFactor, field: { nodeId: string; fieldPath: string }) => Promise<unknown>
   onDelete: (nodeId: string) => void
   onClose: () => void
 }) {
@@ -180,10 +181,6 @@ export function AgentNodeInspector({
     onChange(node!.id, { ...data, config: { ...config, ...patch } })
   }
 
-  function bindFactor(fieldPath: string, factorName: string) {
-    onBindFactor(node!.id, fieldPath, factorName)
-  }
-
   function unbindFactor(fieldPath: string) {
     const next = { ...bindings }
     delete next[fieldPath]
@@ -216,7 +213,7 @@ export function AgentNodeInspector({
               levelType="boolean"
               currentValue={data.active ?? true}
               boundFactorName={bindings.active}
-              onBind={(name) => bindFactor('active', name)}
+              onCreate={(factor) => onCreateFactor(factor, { nodeId: node.id, fieldPath: 'active' })}
               onUnbind={() => unbindFactor('active')}
             >
               {(trigger) => trigger}
@@ -351,7 +348,7 @@ export function AgentNodeInspector({
                 levelType="text"
                 currentValue={config.prompt}
                 boundFactorName={bindings['config.prompt']}
-                onBind={(name) => bindFactor('config.prompt', name)}
+                onCreate={(factor) => onCreateFactor(factor, { nodeId: node.id, fieldPath: 'config.prompt' })}
                 onUnbind={() => unbindFactor('config.prompt')}
               >
                 {(trigger) => (
@@ -495,7 +492,7 @@ export function AgentNodeInspector({
                 levelType="text"
                 currentValue={config.system_prompt}
                 boundFactorName={bindings['config.system_prompt']}
-                onBind={(name) => bindFactor('config.system_prompt', name)}
+                onCreate={(factor) => onCreateFactor(factor, { nodeId: node.id, fieldPath: 'config.system_prompt' })}
                 onUnbind={() => unbindFactor('config.system_prompt')}
               >
                 {(trigger) => (

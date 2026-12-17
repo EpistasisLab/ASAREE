@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } fr
 import { useQueryClient } from '@tanstack/react-query'
 import type { Edge, Node } from '@xyflow/react'
 import { protocolsApi } from '@/api/client'
+import { useLeaveGuard } from '@/lib/leaveGuard'
 import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, serializeProtocolGraph, toPersistedGraph } from '@/lib/protocolGraph'
 import type { Protocol, ProtocolGraph } from '@/types/protocols'
 
@@ -83,7 +84,7 @@ export function useGraphPersistence({ protocolId, initialGraph, nodes, edges, se
     [],
   )
   const autosave = useCallback(() => {
-    void enqueue(async () => {
+    return enqueue(async () => {
       if (hasUnsavedCanvas()) await send(toPersistedGraph(nodesRef.current, edgesRef.current))
     }).catch(() => {
       // Best-effort: the next canvas change, or leaving the page, retries
@@ -104,8 +105,12 @@ export function useGraphPersistence({ protocolId, initialGraph, nodes, edges, se
   // is stable for the canvas's whole lifetime (the page remounts it via
   // `key={protocol.id}`), so this only fires on a genuine unmount.
   useEffect(() => () => {
-    if (hasUnsavedCanvas()) autosave()
+    if (hasUnsavedCanvas()) void autosave()
   }, [autosave, hasUnsavedCanvas])
+
+  // Navigation can rely on the unmount flush above, but logging out ends the
+  // session before the canvas unmounts. Best-effort, so never a reason to stay.
+  useLeaveGuard({ isBlocking: () => false, beforeLeave: () => autosave().then(() => true) })
 
   const commitNodeData = useCallback(
     (nodeId: string, apply: (current: Node['data']) => Node['data']) => {

@@ -1,9 +1,7 @@
 import { Repeat2, Split, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
 import { nodeAccent } from '@/lib/nodeAccent'
 import { isUnderIterated } from '@/lib/reasonActIterations'
-import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NodeInspectorDialog } from './NodeInspectorDialog'
@@ -33,11 +31,6 @@ export function ReasonActPatternNodeInspector({
   onChange: (nodeId: string, data: ReasonActPatternNodeData) => void
   onClose: () => void
 }) {
-  // Shown instead of closing outright when a required field (see
-  // ReasonActPatternNode.tsx's matching warning-triangle check) is still
-  // empty -- lets the user close anyway rather than trapping them in the
-  // inspector, but makes sure they saw it first.
-  const [pendingCloseWarning, setPendingCloseWarning] = useState(false)
 
   if (!node) return null
   const data = node.data
@@ -52,14 +45,6 @@ export function ReasonActPatternNodeInspector({
   const missingFields: string[] = []
   if (config.max_iterations == null) missingFields.push('Max iterations')
 
-  function requestClose() {
-    if (missingFields.length > 0) {
-      setPendingCloseWarning(true)
-      return
-    }
-    onClose()
-  }
-
   function patchConfig(patch: Partial<ReasonActPatternConfig>) {
     onChange(node!.id, { ...data, config: { ...config, ...patch, observation_format: 'raw' } })
   }
@@ -68,7 +53,7 @@ export function ReasonActPatternNodeInspector({
     <NodeInspectorDialog
       open
       onOpenChange={(open) => {
-        if (!open) requestClose()
+        if (!open) onClose()
       }}
       accent={ACCENT}
       title={
@@ -77,7 +62,8 @@ export function ReasonActPatternNodeInspector({
           <DialogTitle className="text-lg font-semibold">{data.label || 'Reason + Act'}</DialogTitle>
         </>
       }
-      onClose={requestClose}
+      onClose={onClose}
+      missingFields={missingFields}
     >
       <div className="rounded-lg border px-3 py-2"><p className="text-xs text-muted-foreground"><span className="font-medium text-chart-2">Make factor</span> has moved to the node toolbar. Hover over the Pattern node and click the <Split className="inline size-3 align-text-bottom text-chart-2" aria-hidden="true" /> icon. <span className="ml-4 inline-flex flex-col gap-1 align-middle"><span className="text-[10px]">Toolbar preview</span><span role="img" aria-label="Node toolbar preview: swap pattern and Make factor (the branching icon on the right)" className="inline-flex items-center gap-3"><RefreshCw className="size-3" /><Split className="size-3 text-chart-2" /></span></span></p></div>
       <div className="grid grid-cols-1 gap-4">
@@ -109,24 +95,6 @@ export function ReasonActPatternNodeInspector({
           )}
         </div>
       </div>
-
-      <Dialog open={pendingCloseWarning} onOpenChange={(open) => !open && setPendingCloseWarning(false)}>
-        <DialogContent showCloseButton={false} className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Required fields are empty</DialogTitle>
-            <DialogDescription>
-              {missingFields.join(' and ')} {missingFields.length === 1 ? 'is' : 'are'} required for this pattern to run. You can close and fill{' '}
-              {missingFields.length === 1 ? 'it' : 'them'} in later, but the node will stay flagged until you do.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setPendingCloseWarning(false)}>
-              Go back
-            </Button>
-            <Button onClick={onClose}>Close anyway</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </NodeInspectorDialog>
   )
 }

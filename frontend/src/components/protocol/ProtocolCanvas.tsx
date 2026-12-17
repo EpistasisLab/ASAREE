@@ -72,7 +72,7 @@ import { restoreReasonActRecentTurns } from '@/lib/reasonActSettings'
 import { newNodeId } from '@/lib/nodeId'
 import { handoffPeers, promptReferenceScope } from '@/lib/promptReferences'
 import { LEGACY_MODEL_NODE_TYPES, migrateLegacyHandles } from '@/lib/legacyGraph'
-import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, protocolGraphQueryKey, protocolRevisionQueryKey, serializeProtocolGraph, toPersistedGraph } from '@/lib/protocolGraph'
+import { protocolForExperimentQueryKey, protocolGraphQueryKey, protocolRevisionQueryKey, toPersistedGraph } from '@/lib/protocolGraph'
 import { TERMINAL_RUN_STATUSES } from '@/lib/protocolRun'
 import { nodeDisplayNames } from '@/lib/nodeNames'
 import { raiseForTruncation, suggestedMaxIterations } from '@/lib/reasonActIterations'
@@ -124,6 +124,8 @@ import type { OkfBundle, OkfDocument } from '@/types/okf'
 import type { Skill } from '@/types/skills'
 import { AddNodePanel } from './AddNodePanel'
 import { AgentNodeInspector } from './AgentNodeInspector'
+import { NodeInspectorSessionProvider, useNodeInspectorDraft } from './nodeInspectorSession'
+import { AUTOSAVE_DELAY_MS, useGraphPersistence } from './useGraphPersistence'
 import { agentTracedLabel, factorBoundField, factorCreationFields, factorEditorField, revealsHiddenMcpServers, toolFactorServerId, type UnboundField } from './bindableFields'
 import { CanvasControls } from './CanvasControls'
 import { CriticGateNodeInspector } from './CriticGateNodeInspector'
@@ -199,7 +201,6 @@ const TOP_EDGE_SLOTS = new Set<ConnectorSlot>(['architectural_pattern', 'skill',
 // "default" key covers all of them, matching how none of them are wired
 // via a separate registered edge type.
 const EDGE_TYPES = { default: InteractEdge }
-const AUTOSAVE_DELAY_MS = 800
 const RUN_POLL_MS = 2000
 
 // x/y are pixel offsets of the flow's translation (screen space, not flow
@@ -531,12 +532,32 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   )
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('node'))
+  const closeInspector = useCallback(() => setSelectedNodeId(null), [])
+  const { commitNodeData } = useGraphPersistence({ protocolId, initialGraph, nodes, edges, setNodes })
+  const inspector = useNodeInspectorDraft({
+    node: nodes.find((node) => node.id === selectedNodeId) ?? null,
+    locked: experimentLocked,
+    commit: commitNodeData,
+    onClose: closeInspector,
+  })
+  // The canvas as the open inspector shows it: its unsaved draft over the live
+  // nodes. Only for what the inspector itself renders, never for anything that
+  // persists, publishes, or runs.
+  const inspectorData = inspector.data
+  const inspectorNodes = useMemo(
+    () => nodes.map((node) => (node.id === selectedNodeId && inspectorData && inspectorData !== node.data ? { ...node, data: inspectorData } : node)),
+    [nodes, selectedNodeId, inspectorData],
+  )
+  const inspectorDirtyRef = useRef(false)
+  inspectorDirtyRef.current = inspector.session.dirty || inspector.session.saving
   useEffect(() => {
     if (!experimentLocked) return
     // A lock can be applied from the canvas menu while an inspector is open.
     // Close that editor immediately so it never looks as if its fields can
-    // still be changed; the node cards remain visible on the canvas.
-    setSelectedNodeId(null)
+    // still be changed; the node cards remain visible on the canvas. Unsaved
+    // edits are the exception: closing would lose them without asking, and
+    // Save explains the lock.
+    if (!inspectorDirtyRef.current) setSelectedNodeId(null)
     setAddPanelOpen(false)
   }, [experimentLocked])
   // The node whose hover-toolbar "Make experimental factor" icon was just
@@ -1125,10 +1146,10 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   const fetchPromptPreview = useCallback(
     (nodeId: string, rowIndex?: number) =>
       protocolsApi.promptPreview(protocolId, nodeId, {
-        nodes: nodes as unknown as ProtocolNode[],
+        nodes: inspectorNodes as unknown as ProtocolNode[],
         edges: edges as unknown as ProtocolEdge[],
       }, rowIndex === undefined ? undefined : { row_index: rowIndex }),
-    [protocolId, nodes, edges],
+    [protocolId, inspectorNodes, edges],
   )
 
   // The model each agent will actually run on, resolved through its Model
@@ -2029,73 +2050,6 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     addNode('dataset', nodeDataForDataset(dataset))
   }
 
-  // Debounced autosave: every nodes/edges change schedules a PATCH, reset on
-  // the next change -- so a node drag (many onNodesChange firings) or a
-  // burst of inspector edits only ever produces one write, 800ms after the
-  // user stops. pendingGraphRef tracks the latest not-yet-flushed graph so
-  // the unmount effect below can save it immediately -- otherwise this
-  // effect's own cleanup (which also runs on unmount, not just on the next
-  // nodes/edges change) cancels the timer via clearTimeout with nothing to
-  // replace it, silently dropping any edit made within the last 800ms
-  // before navigating away (e.g. adding a node then immediately clicking
-  // back to the experiment list).
-  //
-  // Only writes when the persisted shape of the graph actually DIFFERS from
-  // what was last loaded/saved (lastSavedGraphRef). Without that guard, this
-  // effect fires on mount and again as soon as xyflow measures the freshly
-  // mounted nodes, PATCHing back the exact graph it was just handed -- and
-  // since a remount re-seeds itself from a react-query cache entry that
-  // nothing updated after the previous visit's save, that echo write pushes
-  // the STALE graph over the newer one on the server. Server and cache then
-  // trade places on every visit, which is what made an added node blink in
-  // and out ("gone, back, gone") as you navigated away and back.
-  const lastSavedGraphRef = useRef(
-    serializeProtocolGraph(toPersistedGraph(initialGraph.nodes as Node[], initialGraph.edges as Edge[])),
-  )
-  const saveSeqRef = useRef(0)
-  const saveGraph = useCallback(
-    (graph: ProtocolGraph) => {
-      lastSavedGraphRef.current = serializeProtocolGraph(graph)
-      const seq = ++saveSeqRef.current
-      protocolsApi
-        .update(protocolId, { graph })
-        .then((updated) => {
-          // The other half of the fix above: keep the query entry this
-          // canvas is re-seeded from on the next mount in step with what
-          // was just persisted, so navigating away and back shows the edit
-          // rather than the pre-edit graph. Ignores an out-of-order
-          // response so a slow earlier save can't overwrite a later one.
-          if (seq !== saveSeqRef.current || !updated.experiment_id) return
-          queryClient.setQueryData<Protocol>(protocolForExperimentQueryKey(updated.experiment_id), (previous) =>
-            mergeProtocolSaveIntoCache(previous, updated),
-          )
-          queryClient.invalidateQueries({ queryKey: ['experiments', updated.experiment_id, 'design-impact'] })
-          void queryClient.invalidateQueries({ queryKey: ['import-readiness'] })
-        })
-        .catch(() => {
-          // Best-effort autosave; a transient failure just means the next
-          // change's save attempt will carry the current (still-correct)
-          // in-memory state forward. Clearing the marker makes sure that
-          // next attempt happens even if the graph is edited back to the
-          // shape this failed save carried.
-          if (seq === saveSeqRef.current) lastSavedGraphRef.current = ''
-        })
-    },
-    [protocolId, queryClient],
-  )
-
-  const pendingGraphRef = useRef<ProtocolGraph | null>(null)
-  useEffect(() => {
-    const graph = toPersistedGraph(nodes, edges)
-    if (serializeProtocolGraph(graph) === lastSavedGraphRef.current) return
-    pendingGraphRef.current = graph
-    const timer = setTimeout(() => {
-      pendingGraphRef.current = null
-      saveGraph(graph)
-    }, AUTOSAVE_DELAY_MS)
-    return () => clearTimeout(timer)
-  }, [nodes, edges, saveGraph])
-
   // Keeps the linked experiment's dataset list equal to the Dataset nodes on
   // this canvas -- the experiment record should be able to answer "what data
   // is this experiment about" without anyone parsing the graph. Fire-and-
@@ -2218,18 +2172,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodes, factors, experimentId])
 
-  // protocolId is stable for this component's whole lifetime (the parent
-  // remounts it via `key={protocol.id}` on protocol change -- see
-  // ProtocolCanvasPage.tsx), so this only ever fires on a genuine unmount,
-  // never mid-life.
-  useEffect(() => {
-    return () => {
-      if (pendingGraphRef.current) saveGraph(pendingGraphRef.current)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  const selectedNode = nodes.find((n) => n.id === selectedNodeId) ?? null
+  const selectedNode = inspectorNodes.find((n) => n.id === selectedNodeId) ?? null
   // What's wired into a selected Tool Step's Tool connector: its MCP Tool
   // node (the callable tools and their server) and any Script node.
   const toolStepSources =
@@ -2253,30 +2196,6 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     const recipients = new Set(edges.filter((edge) => edge.source === memoryId && edge.targetHandle === 'memory').map((edge) => edge.target))
     return nodes.filter((node) => recipients.has(node.id)).map((node) => String(node.data.label || node.id))
   }
-  function updateNodeData(
-    nodeId: string,
-    data:
-      | AgentNodeData
-      | McpToolNodeData
-      | CriticGateNodeData
-      | ToolStepNodeData
-      | ModelNodeData
-      | MemoryNodeData
-      | PersonaNodeData
-      | OutputParserNodeData
-      | DatasetNodeData
-      | SkillNodeData
-      | OkfBundleNodeData
-      | OkfDocumentNodeData
-      | ScriptNodeData
-      | ReasonActPatternNodeData
-      | SingleAgentBaselinePatternNodeData,
-  ) {
-    if (experimentLocked) return
-    const nextNodes = nodes.map((node) => (node.id === nodeId ? { ...node, data } : node))
-    setNodes(nextNodes)
-  }
-
   // Client-side guardrail mirroring the backend's own connector validation
   // (topological_order in services/protocol_execution.py is the real source
   // of truth) -- an invalid drag never even completes, rather than
@@ -2338,7 +2257,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
 
   return (
     <ProtocolCanvasActionsProvider value={canvasActions}>
-    <NodeResourceIssuesProvider experimentId={experimentId} protocolId={protocolId} selectedNodeId={selectedNodeId} nodes={nodes}
+    <NodeResourceIssuesProvider experimentId={experimentId} protocolId={protocolId} selectedNodeId={selectedNodeId} nodes={inspectorNodes}
       onGraphChange={graph => { setNodes(migrateLegacyNodes(graph, !experimentLocked)); setEdges(migrateLegacyHandles(graph)) }}>
       <div className="flex h-full min-w-0 w-full">
         <div ref={paneRef} className="relative min-w-0 flex-1">
@@ -2525,6 +2444,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
             </div>
           )}
         </div>
+        <NodeInspectorSessionProvider value={inspector.session}>
         {addPanelOpen ? (
           <NodeSelectionDrawer>
             {serverBrowserOpen ? (
@@ -2584,18 +2504,19 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
           <McpToolNodeInspector
             node={{ id: selectedNode!.id, type: selectedNode!.type!, position: selectedNode!.position, data: selectedNode!.data as McpToolNodeData }}
             connectorFactorName={toolFactorOwner(toPersistedGraph(nodes, edges), selectedNode!.id)}
-            onChange={updateNodeData}
+            onChange={inspector.change}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
           />
         ) : selectedNode?.type === 'critic_gate' ? (
           <CriticGateNodeInspector
             node={{ id: selectedNode.id, type: 'critic_gate', position: selectedNode.position, data: selectedNode.data as CriticGateNodeData }}
             experimentId={experimentId}
             nodeRun={latestNodeRuns?.[selectedNode.id]}
-            onChange={updateNodeData}
+            onChange={inspector.change}
+            onBindFactor={bindFactorOnNode}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
           />
         ) : selectedNode?.type === 'tool_step' ? (
           <ToolStepNodeInspector
@@ -2605,83 +2526,84 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
             serverId={toolStepMcpNodes[0]?.data.config?.server_id ?? null}
             hasScript={toolStepSources.some((node) => node?.type === 'script')}
             nodeRun={latestNodeRuns?.[selectedNode.id]}
-            onChange={updateNodeData}
+            onChange={inspector.change}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
           />
         ) : MODEL_NODE_TYPES.includes(selectedNode?.type ?? '') ? (
           <ModelNodeInspector
             node={{ id: selectedNode!.id, type: selectedNode!.type!, position: selectedNode!.position, data: selectedNode!.data as ModelNodeData }}
-            onChange={updateNodeData}
+            onChange={inspector.change}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
           />
         ) : selectedNode?.type === 'memory' ? (
           <MemoryNodeInspector
             node={{ id: selectedNode.id, type: 'memory', position: selectedNode.position, data: selectedNode.data as MemoryNodeData }}
             recipients={memoryRecipientLabels(selectedNode.id)}
-            onChange={updateNodeData}
+            onChange={inspector.change}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
           />
         ) : selectedNode?.type === 'output_parser' ? (
           <OutputParserNodeInspector
             node={{ id: selectedNode.id, type: 'output_parser', position: selectedNode.position, data: selectedNode.data as OutputParserNodeData }}
             experimentId={experimentId}
             factorNodeLabel={factorNodeLabel}
-            onChange={updateNodeData}
+            onChange={inspector.change}
+            onBindFactor={bindFactorOnNode}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
           />
         ) : selectedNode?.type === 'dataset' ? (
           <DatasetNodeInspector
             node={{ id: selectedNode.id, type: 'dataset', position: selectedNode.position, data: selectedNode.data as DatasetNodeData }}
             experimentId={experimentId}
             factorNodeLabel={factorNodeLabel}
-            onChange={updateNodeData}
+            onChange={inspector.change}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
             connectorFactorName={datasetFactorOwner(toPersistedGraph(nodes, edges), selectedNode.id)}
           />
         ) : selectedNode?.type === 'persona' ? (
           <PersonaNodeInspector
             node={{ id: selectedNode.id, type: 'persona', position: selectedNode.position, data: selectedNode.data as PersonaNodeData }}
-            onChange={updateNodeData}
+            onChange={inspector.change}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
             connectorFactorName={personaFactorOwner(toPersistedGraph(nodes, edges), selectedNode.id)}
           />
         ) : selectedNode?.type === 'skill' ? (
           <SkillNodeInspector
             connectorFactorName={skillFactorOwner(toPersistedGraph(nodes, edges), selectedNode.id)}
             node={{ id: selectedNode.id, type: 'skill', position: selectedNode.position, data: selectedNode.data as SkillNodeData }}
-            onChange={updateNodeData}
+            onChange={inspector.change}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
           />
         ) : selectedNode?.type === 'okf_bundle' ? (
           <OkfBundleNodeInspector
             connectorFactorName={knowledgeFactorOwner(toPersistedGraph(nodes, edges), selectedNode.id)}
             node={{ id: selectedNode.id, type: 'okf_bundle', position: selectedNode.position, data: selectedNode.data as OkfBundleNodeData }}
-            onChange={updateNodeData}
+            onChange={inspector.change}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
           />
         ) : selectedNode?.type === 'okf_document' ? (
           <OkfDocumentNodeInspector
             connectorFactorName={knowledgeFactorOwner(toPersistedGraph(nodes, edges), selectedNode.id)}
             node={{ id: selectedNode.id, type: 'okf_document', position: selectedNode.position, data: selectedNode.data as OkfDocumentNodeData }}
-            onChange={updateNodeData}
+            onChange={inspector.change}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
           />
         ) : selectedNode?.type === 'script' ? (
           <ScriptNodeInspector
             node={{ id: selectedNode.id, type: 'script', position: selectedNode.position, data: selectedNode.data as ScriptNodeData }}
             connectorFactorName={scriptFactorOwner(toPersistedGraph(nodes, edges), selectedNode.id)}
-            onChange={updateNodeData}
+            onChange={inspector.change}
             onDelete={requestDeleteNode}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={closeInspector}
           />
         ) : selectedNode?.type === 'pattern_reason_act' ? (
           <ReasonActPatternNodeInspector
@@ -2693,8 +2615,8 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
             }}
             suggestedIterations={suggestedIterationsByPattern.get(selectedNode.id) ?? null}
             truncatedAt={truncationByPattern.get(selectedNode.id)?.max_iterations ?? null}
-            onChange={updateNodeData}
-            onClose={() => setSelectedNodeId(null)}
+            onChange={inspector.change}
+            onClose={closeInspector}
           />
         ) : selectedNode?.type === 'pattern_single_agent_baseline' ? (
           <SingleAgentBaselinePatternNodeInspector
@@ -2704,8 +2626,8 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
               position: selectedNode.position,
               data: selectedNode.data as SingleAgentBaselinePatternNodeData,
             }}
-            onChange={updateNodeData}
-            onClose={() => setSelectedNodeId(null)}
+            onChange={inspector.change}
+            onClose={closeInspector}
           />
         ) : (
           selectedNode && (
@@ -2717,15 +2639,17 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
               referenceScope={referenceScope}
               handoffPeers={selectedHandoffPeers}
               wiredOutputParserLabel={selectedOutputParserLabel}
-              previewGraph={{ nodes: nodes as unknown as ProtocolNode[], edges: edges as unknown as ProtocolEdge[] }}
+              previewGraph={{ nodes: inspectorNodes as unknown as ProtocolNode[], edges: edges as unknown as ProtocolEdge[] }}
               fetchPromptPreview={fetchPromptPreview}
               nodeRun={latestNodeRuns?.[selectedNode.id]}
-              onChange={updateNodeData}
+              onChange={inspector.change}
+              onBindFactor={bindFactorOnNode}
               onDelete={requestDeleteNode}
-              onClose={() => setSelectedNodeId(null)}
+              onClose={closeInspector}
             />
           )
         )}
+        </NodeInspectorSessionProvider>
       </div>
       {pendingDelete && (
         <DeleteNodeConfirmDialog

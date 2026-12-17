@@ -21,12 +21,14 @@ export function EditableNodeTitle({
 }) {
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState(label)
+  // What Escape, or clearing the field, goes back to.
+  const [original, setOriginal] = useState(label)
 
-  function commit() {
-    setEditing(false)
-    const trimmed = value.trim()
-    if (trimmed && trimmed !== label) onCommit(trimmed)
-    else setValue(label)
+  // Reported on every keystroke, not on blur: the inspector shows its
+  // Save button only once there is an edit, so a rename has to count as typed.
+  function rename(next: string) {
+    setValue(next)
+    onCommit(next.trim() || original)
   }
 
   if (editing) {
@@ -34,12 +36,14 @@ export function EditableNodeTitle({
       <Input
         autoFocus
         value={value}
-        onChange={(e) => setValue(e.target.value)}
-        onBlur={commit}
+        onChange={(e) => rename(e.target.value)}
+        onBlur={() => setEditing(false)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') commit()
+          if (e.key === 'Enter') setEditing(false)
           if (e.key === 'Escape') {
-            setValue(label)
+            // Ends the rename only; the inspector would otherwise close too.
+            e.stopPropagation()
+            onCommit(original)
             setEditing(false)
           }
         }}
@@ -53,6 +57,7 @@ export function EditableNodeTitle({
       type="button"
       onClick={() => {
         setValue(label)
+        setOriginal(label)
         setEditing(true)
       }}
       title="Click to rename"

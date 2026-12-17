@@ -25,6 +25,11 @@ Before changing datasets, factors, revisions, execution/results, or measurements
 
 - Clearly show unpublished draft changes and the published version production uses. Preserve
   immutable published execution and read-only historical views per the shared contracts.
+- Node inspector edits are a draft until Save (`nodeInspectorSession.ts`); only canvas edits
+  such as dragging and wiring autosave. Inspectors report edits through `onChange` and leave
+  Save, Cancel, and discard prompts to `NodeInspectorDialog`. Wrap any inspector action that
+  opens another editor in `useLeaveInspector()`. Send canvas graph writes through
+  `useGraphPersistence.ts`, whose queue stops an older full-graph PATCH from landing last.
 - `ProtocolCanvas.tsx` dataset synchronization must seed its comparison ref from the loaded
   graph and never PATCH on mount. A notebook-created experiment can have stored datasets
   without Dataset nodes; mount-time reconciliation would detach them.

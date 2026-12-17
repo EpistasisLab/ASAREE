@@ -15,6 +15,7 @@ import { promptReferenceScope } from '@/lib/promptReferences'
 import type { ProtocolEdge, ProtocolNode } from '@/types/protocols'
 import { revealsHiddenMcpServers } from './bindableFields'
 import { FactorEditorDialog } from './FactorEditorDialog'
+import { useLeaveInspector } from './nodeInspectorSession'
 import { useProtocolCanvasActions } from './ProtocolCanvasContext'
 import {
   computeFactorName,
@@ -116,6 +117,7 @@ export function FactorBindableField({
   children: (trigger: ReactNode) => ReactNode
 }) {
   const { requestEditFactor } = useProtocolCanvasActions()
+  const leaveInspector = useLeaveInspector()
   const [open, setOpen] = useState(false)
   const [levels, setLevels] = useState<string[]>(() => seedLevels(currentValue))
   const [levelLabels, setLevelLabels] = useState<string[]>(() => defaultFactorLevelLabels(`${nodeLabel}:${defaultLabel}`, 2, levelType))
@@ -163,7 +165,7 @@ export function FactorBindableField({
   if (boundFactorName) {
     return children(
       <Badge variant="outline" className="gap-1">
-        <button type="button" onClick={() => requestEditFactor(boundFactorName)} className="cursor-pointer underline-offset-2 hover:underline">
+        <button type="button" onClick={() => leaveInspector(() => requestEditFactor(boundFactorName))} className="cursor-pointer underline-offset-2 hover:underline">
           Factor: {displayFactorName(boundFactorName)}
         </button>
         <button type="button" onClick={onUnbind} aria-label="Remove factor binding" className="cursor-pointer hover:text-destructive">
@@ -207,7 +209,7 @@ export function FactorBindableField({
           <TooltipProvider delay={200}>
             <Tooltip>
               <TooltipTrigger
-                render={<Button variant="default" size="xs" className={FACTOR_TRIGGER_CLASSNAME} aria-label="Make experimental factor" onClick={() => setOpen(true)} />}
+                render={<Button variant="default" size="xs" className={FACTOR_TRIGGER_CLASSNAME} aria-label="Make experimental factor" onClick={() => leaveInspector(() => setOpen(true))} />}
               >
                 <Split className="size-3.5" />
                 Make factor
@@ -239,12 +241,16 @@ export function FactorBindableField({
     <Popover
       open={open}
       onOpenChange={(next) => {
-        setOpen(next)
-        if (next) {
+        if (!next) {
+          setOpen(false)
+          return
+        }
+        leaveInspector(() => {
           const nextLevels = seedLevels(currentValue)
           setLevels(nextLevels)
           setLevelLabels(defaultFactorLevelLabels(factorName, nextLevels.length, levelType))
-        }
+          setOpen(true)
+        })
       }}
     >
       <TooltipProvider delay={200}>

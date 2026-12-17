@@ -30,6 +30,7 @@ export function CriticGateNodeInspector({
   experimentId,
   nodeRun,
   onChange,
+  onBindFactor,
   onDelete,
   onClose,
 }: {
@@ -37,6 +38,9 @@ export function CriticGateNodeInspector({
   experimentId: string | null
   nodeRun?: NodeRunState
   onChange: (nodeId: string, data: CriticGateNodeData) => void
+  // The factor is already saved by the time it binds, so this goes straight to
+  // the canvas instead of into the inspector's draft.
+  onBindFactor: (nodeId: string, fieldPath: string, factorName: string) => void
   onDelete: (nodeId: string) => void
   onClose: () => void
 }) {
@@ -62,7 +66,7 @@ export function CriticGateNodeInspector({
   }
 
   function bindFactor(fieldPath: string, factorName: string) {
-    onChange(node!.id, { ...data, factor_bindings: { ...bindings, [fieldPath]: factorName } })
+    onBindFactor(node!.id, fieldPath, factorName)
   }
 
   function unbindFactor(fieldPath: string) {

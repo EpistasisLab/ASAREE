@@ -70,6 +70,7 @@ export function MemoryFactorDialog({ data, agentLabels, factors, initialPath, on
 
   const editor = useExplicitSave({
     dirty: name !== savedName || levelLabels.some((label, index) => label !== savedLevelLabels[index]),
+    savableAsIs: !current,
     canSave: !blocked && !!name.trim() && validLabels,
     save: () => onSave(path, { name: name.trim(), level_type: field.levelType, levels, level_labels: trimmedLabels }, current),
     onClose,
@@ -134,11 +135,13 @@ export function MemoryFactorDialog({ data, agentLabels, factors, initialPath, on
           </>}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </div>
-        <DialogFooter>
+        {(current || editor.showActions) && <DialogFooter>
           {current && <Button variant="destructive" disabled={saving} onClick={() => void editor.run(() => onRemove(path, current)).then((removed) => removed && onClose())}>Remove factor</Button>}
+          {editor.showActions && <>
           <Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
           <Button disabled={saving || !!blocked || !name.trim() || !validLabels} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button>
-        </DialogFooter>
+          </>}
+        </DialogFooter>}
         {editor.prompt}
       </DialogContent>
     </Dialog>

@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label'
 import type { DesignFactor } from '@/types/experiments'
 import type { ProtocolGraph } from '@/types/protocols'
 import { factorValueKey } from '@/lib/experiment'
+import { canonicalJson } from '@/lib/protocolGraph'
 import { normalizeReasonActLevel } from '@/lib/reasonActSettings'
 import { PatternLevelRow } from './FactorEditorDialog'
 import { computeFactorName, defaultFactorLevelLabels, seedLevels } from './factorLevels'
@@ -71,6 +72,8 @@ export function PatternFactorDialog({ patternNodeId, graph, nodeLabel, factors, 
   }
   const editor = useExplicitSave({
     dirty,
+    // Older pattern levels are upgraded on the way in; offer to save that.
+    savableAsIs: !current || canonicalJson(seed(path).levels) !== canonicalJson(current.levels),
     canSave: !!valid && !blocked(path),
     save: () => onSave({ ...draft, name: draft.name.trim(), levels: numeric ? draft.levels.map(Number) : draft.levels, level_labels: labels.map((label) => label.trim()) }, path, fieldFor(path).nodeId, current?.name),
     onClose,
@@ -101,7 +104,7 @@ export function PatternFactorDialog({ patternNodeId, graph, nodeLabel, factors, 
         {current && <Button variant="destructive" size="sm" disabled={saving} onClick={() => void editor.run(() => onRemove(current.name, path, fieldFor(path).nodeId))}>Remove factor</Button>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
-      <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || !!blocked(path)} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>
+      {editor.showActions && <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || !!blocked(path)} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>}
       {editor.prompt}
     </DialogContent>
   </Dialog>

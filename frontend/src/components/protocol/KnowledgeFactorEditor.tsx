@@ -65,7 +65,7 @@ export function KnowledgeFactorEditor({ factor, open, onOpenChange, onSave, onRe
         {onRemove && <div className="space-y-1"><Button variant="destructive" size="sm" disabled={saving} onClick={() => void editor.run(() => onRemove()).then((removed) => removed && onOpenChange(false))}>Remove factor</Button><p className="text-xs text-muted-foreground">Removing this factor enables all connected knowledge and restores their individual controls.</p></div>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
-      <DialogFooter><Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button><Button disabled={saving || !valid} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>
+      {editor.showActions && <DialogFooter><Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button><Button disabled={saving || !valid} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>}
       {editor.prompt}
     </DialogContent>
   </Dialog>

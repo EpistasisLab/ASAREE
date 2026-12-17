@@ -701,9 +701,9 @@ function StandardFactorEditorDialog({
   const problem = needsFieldPick ? 'Choose a field to vary.'
     : levelCount < 2 ? 'Add at least two levels.'
       : new Set(draft.factor.level_labels).size !== levelCount ? 'Give each level a different label.' : ''
-  const creating = isNew || !!pickableFields
   const editor = useExplicitSave({
     dirty: open && dirty && !needsFieldPick,
+    savableAsIs: isNew || !!pickableFields,
     canSave: !problem,
     save: () => onSave(draft.factor, draft.field),
     onClose: () => onOpenChange(false),
@@ -1005,13 +1005,17 @@ function StandardFactorEditorDialog({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t px-4 py-3">
-          {editor.error
-            ? <p role="alert" className="mr-auto text-sm text-destructive">{editor.error}</p>
-            : <p role="status" className="mr-auto text-xs text-muted-foreground">{saving ? '' : problem || (dirty ? 'Unsaved changes' : '')}</p>}
-          <Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button disabled={saving || !!problem || (!creating && !dirty)} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button>
-        </div>
+        {(editor.showActions || problem) && (
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t px-4 py-3">
+            {editor.error
+              ? <p role="alert" className="mr-auto text-sm text-destructive">{editor.error}</p>
+              : <p role="status" className="mr-auto text-xs text-muted-foreground">{saving ? '' : problem || (dirty ? 'Unsaved changes' : '')}</p>}
+            {editor.showActions && <>
+              <Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button disabled={saving || !!problem} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button>
+            </>}
+          </div>
+        )}
         {editor.prompt}
       </DialogContent>
     </Dialog>

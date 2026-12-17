@@ -17,7 +17,7 @@ it('keeps the dialog open after removal and permits choosing another factor type
   const { rerender } = render(<ScriptFactorDialog scriptNodeId="script" graph={graph} factors={[{ name: 'Script enabled', level_type: 'boolean', levels: [false, true] }]} onClose={close} onSave={vi.fn()} onRemove={remove} />)
   fireEvent.click(screen.getByRole('button', { name: 'Remove factor' }))
   await waitFor(() => expect(remove).toHaveBeenCalledWith('Script enabled'))
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Remove factor' })).toBeEnabled())
   expect(close).not.toHaveBeenCalled()
   const updated = { ...graph, nodes: graph.nodes.map((node) => ({ ...node, data: { ...node.data, factor_bindings: {} } })) }
   rerender(<ScriptFactorDialog scriptNodeId="script" graph={updated} factors={[]} onClose={close} onSave={vi.fn()} onRemove={remove} />)

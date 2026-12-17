@@ -159,6 +159,19 @@ describe('saving a factor', () => {
     expect(bindings()).toEqual({ 'config.prompt': 'Tone' })
   })
 
+  it('offers Save and Cancel only when there is something to save', async () => {
+    const buttons = () => ['Save factor', 'Cancel'].map((name) => screen.queryByRole('button', { name }) !== null)
+    await openExisting()
+    expect(buttons()).toEqual([false, false])
+    fireEvent.change(factorName(), { target: { value: 'Tone' } })
+    expect(buttons()).toEqual([true, true])
+    fireEvent.change(factorName(), { target: { value: 'Prompts' } })
+    expect(buttons()).toEqual([false, false])
+    // A factor type that is not in use yet is a new factor, ready to save.
+    click('System prompt levels')
+    expect(buttons()).toEqual([true, true])
+  })
+
   it('asks before closing with edits, and discards without saving', async () => {
     await openExisting()
     click('Close')

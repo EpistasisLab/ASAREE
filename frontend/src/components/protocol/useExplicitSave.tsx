@@ -7,8 +7,11 @@ import { useLeavePrompt } from './useLeavePrompt'
 // request at a time, close only once it is confirmed, keep the draft and show
 // why when it fails, and ask before unsaved edits are lost. The dialog keeps
 // its draft and its layout; render `prompt` inside its DialogContent.
-export function useExplicitSave({ dirty, canSave, save: persist, onClose, failureMessage }: {
+export function useExplicitSave({ dirty, savableAsIs = false, canSave, save: persist, onClose, failureMessage }: {
   dirty: boolean
+  // The draft is already something to save before any edit: a suggested new
+  // factor, an existing one switched to another type, or one in an old format.
+  savableAsIs?: boolean
   canSave: boolean
   save: () => unknown
   // Must drop the draft; Cancel and Discard end here too.
@@ -56,6 +59,8 @@ export function useExplicitSave({ dirty, canSave, save: persist, onClose, failur
   return {
     saving,
     error,
+    // Whether to offer Save and Cancel: not while there is nothing to save.
+    showActions: dirty || savableAsIs,
     clearError: useCallback(() => setError(''), []),
     run,
     save,

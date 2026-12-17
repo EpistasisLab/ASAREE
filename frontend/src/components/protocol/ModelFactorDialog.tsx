@@ -80,6 +80,7 @@ export function ModelFactorDialog({ node, nodeLabel, factors, initialFieldPath, 
   }
   const editor = useExplicitSave({
     dirty,
+    savableAsIs: !current,
     canSave: !!valid && !blocked(path) && available(path),
     save: () => onSave({ ...draft, name: draft.name.trim(), levels: numeric ? draft.levels.map(Number) : draft.levels, level_labels: labels.map((label) => label.trim()) }, path, current?.name),
     onClose,
@@ -123,7 +124,7 @@ export function ModelFactorDialog({ node, nodeLabel, factors, initialFieldPath, 
         {capabilitiesPending && <p role="status" className="text-xs text-muted-foreground">{capabilitiesError ?? 'Resolving model capabilities…'}</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
-      <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || blocked(path) || !available(path)} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>
+      {editor.showActions && <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || blocked(path) || !available(path)} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>}
       {editor.prompt}
     </DialogContent>
   </Dialog>

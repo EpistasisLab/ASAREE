@@ -52,6 +52,7 @@ export function AgentFactorDialog({ node, factors, initialFieldPath, referenceSc
   }
   const editor = useExplicitSave({
     dirty,
+    savableAsIs: !current,
     canSave: !!valid,
     save: () => onSave({ ...draft, name: draft.name.trim(), level_labels: labels.map((label) => label.trim()) }, path, current?.name),
     onClose,
@@ -79,7 +80,7 @@ export function AgentFactorDialog({ node, factors, initialFieldPath, referenceSc
         {current && <Button variant="destructive" size="sm" disabled={saving} onClick={() => void editor.run(() => onRemove(current.name, path))}>Remove factor</Button>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
-      <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>
+      {editor.showActions && <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>}
       {editor.prompt}
     </DialogContent>
   </Dialog>

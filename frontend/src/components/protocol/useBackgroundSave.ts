@@ -1,21 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-export const DIALOG_AUTOSAVE_DELAY_MS = 800
-
-export type DialogAutosaveStatus = 'idle' | 'waiting' | 'saving' | 'saved' | 'error'
-
-export function useDialogAutosave<T>({
+// For values the app derives by itself and keeps in step on the server, such as
+// which built-in metrics the canvas can produce. Never for something the user
+// is editing: that waits for Save (see useExplicitSave).
+export function useBackgroundSave<T>({
   draft,
   signature,
   onSave,
-  delay = DIALOG_AUTOSAVE_DELAY_MS,
+  delay = 800,
 }: {
   draft: T | null
   signature: string
   onSave: (draft: T) => void | Promise<unknown>
   delay?: number
 }) {
-  const [status, setStatus] = useState<DialogAutosaveStatus>('idle')
+  const [status, setStatus] = useState<'idle' | 'saving' | 'error'>('idle')
   const saveRef = useRef(onSave)
   const latestRef = useRef<{ draft: T; signature: string } | null>(null)
   const submittedSignatureRef = useRef<string | null>(null)
@@ -45,8 +44,8 @@ export function useDialogAutosave<T>({
       save = queueRef.current.then(run, run)
     } else {
       try {
-        // Start an idle save synchronously. In particular, a close-time flush
-        // must begin before its parent dialog unmounts this hook.
+        // Start an idle save synchronously: on unmount it has to be issued
+        // before the page moves on.
         save = Promise.resolve(run())
       } catch (error) {
         save = Promise.reject(error)
@@ -55,43 +54,31 @@ export function useDialogAutosave<T>({
     const settled = save.then(() => undefined, () => undefined)
     queueRef.current = settled
     void settled.then(() => {
-      if (queueRef.current === settled) queueRef.current = null
+      if (queueRef.current !== settled) return
+      queueRef.current = null
+      // Whether or not the value is still wanted, nothing is being saved now.
+      if (mountedRef.current) setStatus((current) => current === 'saving' ? 'idle' : current)
     })
-    void save.then(
-      () => {
-        if (reportStatus && mountedRef.current && submittedSignatureRef.current === next.signature) setStatus('saved')
-      },
-      () => {
-        if (submittedSignatureRef.current === next.signature) {
-          submittedSignatureRef.current = null
-          failedSignatureRef.current = next.signature
-          latestRef.current = next
-          if (reportStatus && mountedRef.current) setStatus('error')
-        }
-      },
-    )
+    void save.catch(() => {
+      if (submittedSignatureRef.current !== next.signature) return
+      submittedSignatureRef.current = null
+      failedSignatureRef.current = next.signature
+      latestRef.current = next
+      if (reportStatus && mountedRef.current) setStatus('error')
+    })
   }, [])
-
-  const flush = useCallback(() => {
-    const next = latestRef.current
-    if (next) submit(next)
-  }, [submit])
 
   useEffect(() => {
     if (!candidate) {
       if (!draft) {
-        // Acknowledged, cancelled, or closed drafts end this edit. A later
-        // user edit may legitimately return to a previously saved value.
+        // Nothing left to save. A later change may legitimately return to a
+        // value saved, or refused, before.
         submittedSignatureRef.current = null
         failedSignatureRef.current = null
       }
-      // A pending draft can become invalid or be moved into a nested editor
-      // before its debounce fires. Do not leave the parent dialog claiming a
-      // save is still queued after that timer has been cancelled.
-      setStatus((current) => current === 'waiting' ? 'idle' : current)
       return
     }
-    setStatus('waiting')
+    setStatus((current) => current === 'error' ? 'idle' : current)
     const timer = window.setTimeout(() => submit(candidate), delay)
     return () => window.clearTimeout(timer)
     // The signature is the canonical identity of the draft. Depending on the
@@ -107,5 +94,5 @@ export function useDialogAutosave<T>({
     }
   }, [submit])
 
-  return { flush, status }
+  return { status }
 }

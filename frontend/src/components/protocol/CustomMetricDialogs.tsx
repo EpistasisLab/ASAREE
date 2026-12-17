@@ -36,7 +36,6 @@ import type { CustomMetricProducer, CustomMetricProducerConfig, CustomMetricSour
 import type { DesignMetric, MeasurementPlan } from '@/types/experiments'
 import type { ProtocolGraph } from '@/types/protocols'
 import { MetricFieldPicker } from './MetricFieldPicker'
-import { useDialogAutosave, type DialogAutosaveStatus } from './useDialogAutosave'
 
 type Binding = MeasurementPlan['producers'][number] | undefined
 export type MetricNodeDisplay = { label: string; type: 'Agent' | 'Script' | 'MCP Tool' | 'Tool Step' | 'Feature pipeline' | 'Node runtime' | 'Critic Gate' }
@@ -118,16 +117,9 @@ function availableMetricName(metric: DesignMetric, name: string, metrics: Design
   return `${base} ${suffix}`
 }
 
-function autosaveLabel(status: DialogAutosaveStatus, invalid: boolean) {
-  if (invalid) return 'Complete the required fields to start autosaving.'
-  if (status === 'waiting') return 'Waiting to save…'
-  if (status === 'saving') return 'Saving…'
-  if (status === 'error') return 'Could not autosave. Edit a field or close to retry.'
-  if (status === 'saved') return 'Saved'
-  return 'Changes save automatically.'
-}
-
-export function CustomMetricFlow({ metric, binding, graph, protocolId, existingMetrics, sourceContext, submitting = false, autosave = false, onAutosaveReady, onCancel, onDirtyChange, onSave }: {
+// Adds to, or updates, the Manage metrics draft it sits in. That dialog's Save
+// is what persists anything.
+export function CustomMetricFlow({ metric, binding, graph, protocolId, existingMetrics, sourceContext, onCancel, onDirtyChange, onSave }: {
   metric: DesignMetric
   binding: Binding
   graph: ProtocolGraph | undefined
@@ -135,12 +127,9 @@ export function CustomMetricFlow({ metric, binding, graph, protocolId, existingM
   protocolId?: string
   existingMetrics: DesignMetric[]
   sourceContext?: CustomMetricSourceContext
-  submitting?: boolean
-  autosave?: boolean
-  onAutosaveReady?: (flush: (() => void) | null) => void
   onCancel?: () => void
   onDirtyChange: (dirty: boolean) => void
-  onSave: (metric: DesignMetric, config: CustomMetricProducerConfig) => void | Promise<unknown>
+  onSave: (metric: DesignMetric, config: CustomMetricProducerConfig) => void
 }) {
   const agentSources = agentOutputSourceOptions(graph).filter((source) => !sourceContext || sourceContext.producer === 'agent' && source.agentNodeId === sourceContext.nodeId)
   const pythonSources = pythonScriptSourceOptions(graph).filter((source) => !sourceContext || sourceContext.producer === 'python' && source.scriptNodeId === sourceContext.nodeId)
@@ -177,10 +166,8 @@ export function CustomMetricFlow({ metric, binding, graph, protocolId, existingM
     ? Object.keys(binding.outputs)[0] ?? 'total_tokens'
     : 'total_tokens'
   const editing = existingMetrics.some((item) => item.id === metric.id)
-  // Ticking several fields creates one metric per field in one pass -- only
-  // when creating with an explicit Add button, since autosave needs a single
-  // draft with a stable id.
-  const multiField = !editing && !autosave
+  // Ticking several fields creates one metric per field in one pass.
+  const multiField = !editing
   const [name, setName] = useState(editing ? metric.name : '')
   const [nameTouched, setNameTouched] = useState(editing)
   const [picks, setPicks] = useState<FieldProjection[]>(initialProjection ? [initialProjection] : [])
@@ -387,30 +374,17 @@ export function CustomMetricFlow({ metric, binding, graph, protocolId, existingM
               ? { producer, nodeIds: runtimeNodeIds, output: runtimeOutput }
               : null
   const nextConfig = configFor(picks[0])
-  async function saveAll() {
+  function saveAll() {
     if (!manyFields) {
-      if (nextConfig) await onSave(nextMetric, nextConfig)
+      if (nextConfig) onSave(nextMetric, nextConfig)
       return
     }
     for (const [index, projection] of picks.entries()) {
       const config = configFor(projection)
       const fieldMetric = index === 0 ? { ...nextMetric, name: pickNames[0] } : { ...makeCustomMetric({ name: pickNames[index] }) }
-      if (config) await onSave(fieldMetric, config)
+      if (config) onSave(fieldMetric, config)
     }
   }
-  const autosaveDraft = autosave && !saveDisabled && nextConfig && currentSignature !== initialSignature
-    ? { metric: nextMetric, config: nextConfig }
-    : null
-  const metricAutosave = useDialogAutosave({
-    draft: autosaveDraft,
-    signature: currentSignature,
-    onSave: ({ metric: savedMetric, config }) => onSave(savedMetric, config),
-  })
-  useEffect(() => {
-    if (!autosave || !onAutosaveReady) return
-    onAutosaveReady(metricAutosave.flush)
-    return () => onAutosaveReady(null)
-  }, [autosave, metricAutosave.flush, onAutosaveReady])
 
   return <section ref={formRef} aria-label={editing ? `Edit ${metric.name}` : 'Create custom metric'} className="scroll-mt-4 space-y-5 rounded-md border border-primary/30 bg-primary/5 p-4">
     <div>
@@ -479,15 +453,9 @@ export function CustomMetricFlow({ metric, binding, graph, protocolId, existingM
     {sourceSelected && producer === 'agent' && <p className="text-xs text-muted-foreground">{picks.length ? "ASAREE records the picked field from this Agent's typed output (its Output Parser payload, else JSON in its final answer)." : "ASAREE records this Agent's completed final output verbatim."}</p>}
     {sourceSelected && producer === 'tool_step' && <p className="text-xs text-muted-foreground">{picks.length ? "ASAREE records the picked field from this Tool Step's result." : "ASAREE records this Tool Step's whole result."}</p>}
 
-    {autosave ? (
-      <p role="status" aria-live="polite" className={metricAutosave.status === 'error' ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>
-        {autosaveLabel(submitting ? 'saving' : metricAutosave.status, saveDisabled)}
-      </p>
-    ) : (
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button type="button" variant="ghost" disabled={submitting} onClick={onCancel}>Cancel custom metric</Button>
-        <Button type="button" disabled={saveDisabled || submitting} onClick={() => { void saveAll() }}>{submitting ? editing ? 'Saving…' : 'Creating…' : editing ? 'Save custom metric' : manyFields ? `Add ${picks.length} custom metrics` : 'Add custom metric'}</Button>
-      </div>
-    )}
+    <div className="flex flex-wrap justify-end gap-2">
+      <Button type="button" variant="ghost" onClick={onCancel}>Cancel custom metric</Button>
+      <Button type="button" disabled={saveDisabled} onClick={saveAll}>{editing ? 'Update custom metric' : manyFields ? `Add ${picks.length} custom metrics` : 'Add custom metric'}</Button>
+    </div>
   </section>
 }

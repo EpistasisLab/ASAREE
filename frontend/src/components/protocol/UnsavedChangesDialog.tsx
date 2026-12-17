@@ -3,9 +3,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 
 // The one prompt for leaving an editor with unsaved edits. Going back to the
 // editor is the corner X or Escape.
-export function UnsavedChangesDialog({ open, subject = 'node', canSave = true, saveLabel = 'Save & Close', onKeepEditing, onDiscard, onSave }: {
+export function UnsavedChangesDialog({ open, subject = 'this node', canSave = true, saveLabel = 'Save & Close', onKeepEditing, onDiscard, onSave }: {
   open: boolean
-  subject?: 'node' | 'factor'
+  subject?: string
   // False while the draft is invalid: it can only be fixed or discarded.
   canSave?: boolean
   // "Save & Continue" when the user was on the way to something else.
@@ -20,7 +20,7 @@ export function UnsavedChangesDialog({ open, subject = 'node', canSave = true, s
         <DialogHeader>
           <DialogTitle>Save your changes?</DialogTitle>
           <DialogDescription>
-            You have unsaved changes to this {subject}.
+            You have unsaved changes to {subject}.
             {!canSave && ' They can’t be saved as they are: go back to fix them, or discard them.'}
           </DialogDescription>
         </DialogHeader>

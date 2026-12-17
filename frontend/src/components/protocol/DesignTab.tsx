@@ -526,7 +526,7 @@ export function DesignTab({
     try {
       updated = await save
     } catch (error) {
-      // A failed metric autosave must not swallow unrelated metadata that was
+      // A failed metric save must not swallow unrelated metadata that was
       // waiting for its debounce. Put that exact snapshot back through the
       // same queue while the metric draft remains available for retry.
       if (interruptedMetadataSave) autosaveMetadata(interruptedMetadataSave)

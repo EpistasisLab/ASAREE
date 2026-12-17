@@ -32,7 +32,9 @@ import type { ProtocolGraph } from '@/types/protocols'
 import type { DesignMetric, MeasurementPlan, MetricRecommendationMetadata } from '@/types/experiments'
 import { CustomMetricFlow, MetricNodeLabel, type MetricNodeDisplay } from './CustomMetricDialogs'
 import { NodeInspectorDialog } from './NodeInspectorDialog'
-import { useDialogAutosave } from './useDialogAutosave'
+import { EditorSaveBar } from './EditorSaveBar'
+import { useBackgroundSave } from './useBackgroundSave'
+import { useExplicitSave } from './useExplicitSave'
 
 const CRITIC_METRIC_KEYS = new Set([
   'critic_approvals',
@@ -112,15 +114,16 @@ function customMetricProducerDisplay(
   return null
 }
 
+// Mounted only while open, so every opening starts from what is saved.
 function MetricsDialog({
-  open,
-  onOpenChange,
+  onClose,
   catalogBuiltIns,
   supportedBuiltInKeys,
   selectedKeys,
   initialDraftKeys,
   capabilitiesLoading,
   capabilitiesUnavailable,
+  selectingAutomatically,
   disabled,
   onApply,
   metrics,
@@ -129,14 +132,16 @@ function MetricsDialog({
   protocolId,
   metricIssueById,
 }: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
+  onClose: () => void
   catalogBuiltIns: MetricCatalogEntry[]
   supportedBuiltInKeys: Set<string>
   selectedKeys: string[]
-  initialDraftKeys?: string[]
+  // What the canvas can produce, less what the user opted out of.
+  initialDraftKeys: string[]
   capabilitiesLoading: boolean
   capabilitiesUnavailable: boolean
+  // The background selection is being saved: wait, so as not to race it.
+  selectingAutomatically: boolean
   disabled: boolean
   onApply: (selected: Set<string>, customChanges: CustomMetricChange[], customMetricIds: string[]) => Promise<void>
   metrics: DesignMetric[]
@@ -145,37 +150,37 @@ function MetricsDialog({
   protocolId?: string
   metricIssueById: Map<string, string>
 }) {
-  const selectedKeySignature = selectedKeys.join('\u0000')
-  const selectedKeySet = useMemo(
-    () => new Set(selectedKeySignature ? selectedKeySignature.split('\u0000') : []),
-    [selectedKeySignature],
-  )
-  const initialDraftSignature = initialDraftKeys?.join('\u0000')
-  const initialDraftKeySet = useMemo(
-    () => initialDraftSignature === undefined
-      ? selectedKeySet
-      : new Set(initialDraftSignature ? initialDraftSignature.split('\u0000') : []),
-    [initialDraftSignature, selectedKeySet],
-  )
-  const [draftKeys, setDraftKeys] = useState(selectedKeySet)
-  const [saveError, setSaveError] = useState<string>()
+  const { hasValidTool, hasCriticGate, cannotProduce: canvasCannotProduce } = canvasMetricAvailability(graph)
+  const availabilityKnown = !capabilitiesLoading && !capabilitiesUnavailable
+  const availableBuiltInKeys = () => catalogBuiltIns
+    .filter((entry) => supportedBuiltInKeys.has(entry.key) && !canvasCannotProduce(entry.key)).map((entry) => entry.key)
+  const suggestedKeys = () => new Set(initialDraftKeys.filter((key) => !canvasCannotProduce(key)))
+  const [draftKeys, setDraftKeys] = useState(suggestedKeys)
+  // The selection without the user's changes. It follows the canvas while the
+  // dialog is open, so a metric that becomes available is not their edit.
+  const [automaticKeys, setAutomaticKeys] = useState(draftKeys)
   const [customChanges, setCustomChanges] = useState<CustomMetricChange[]>([])
-  const initialCustomMetricIds = useMemo(
-    () => metrics.filter((metric) => metric.kind === 'custom').flatMap((metric) => metric.id ? [metric.id] : []),
-    [metrics],
-  )
-  const initialCustomMetricSignature = initialCustomMetricIds.join('\u0000')
-  const [customMetricIds, setCustomMetricIds] = useState(initialCustomMetricIds)
+  const savedCustomMetricIds = metrics.filter((metric) => metric.kind === 'custom').flatMap((metric) => metric.id ? [metric.id] : [])
+  // Only what the user did to the list, so metrics added elsewhere meanwhile
+  // are kept rather than deleted by the next Save.
+  const [customOrder, setCustomOrder] = useState<{ ids: string[]; known: string[] } | null>(null)
+  const customMetricIds = customOrder
+    ? [...customOrder.ids, ...savedCustomMetricIds.filter((id) => !customOrder.known.includes(id) && !customOrder.ids.includes(id))]
+    : savedCustomMetricIds
+  const changeCustomMetricIds = (change: (current: string[]) => string[]) => setCustomOrder((order) => ({
+    ids: change(order?.ids ?? savedCustomMetricIds),
+    known: order?.known ?? savedCustomMetricIds,
+  }))
   const [stagedOrderAnnouncement, setStagedOrderAnnouncement] = useState('')
   const [customMetricDraft, setCustomMetricDraft] = useState<DesignMetric>()
   const [customMetricDirty, setCustomMetricDirty] = useState(false)
   const [customMetricPendingDelete, setCustomMetricPendingDelete] = useState<DesignMetric>()
-  const wasOpenRef = useRef(false)
-  const previousAvailableBuiltInKeysRef = useRef(new Set<string>())
-  const draftSignature = [...draftKeys].sort().join('\u0000')
-  const savedSignature = [...selectedKeySet].sort().join('\u0000')
-  const dirty = draftSignature !== savedSignature || customChanges.length > 0 || customMetricDirty || customMetricIds.join('\u0000') !== initialCustomMetricSignature
-  const unresolvedAddedKeys = [...draftKeys].filter((key) => !selectedKeySet.has(key) && !supportedBuiltInKeys.has(key))
+  // Null until availability is known for the first time.
+  const previousAvailableBuiltInKeysRef = useRef<Set<string> | null>(null)
+  const signatureOf = (keys: Iterable<string>) => [...keys].sort().join('\u0000')
+  const dirty = signatureOf(draftKeys) !== signatureOf(automaticKeys) || customChanges.length > 0 || customMetricDirty
+    || customMetricIds.join('\u0000') !== savedCustomMetricIds.join('\u0000')
+  const unresolvedAddedKeys = [...draftKeys].filter((key) => !selectedKeys.includes(key) && !supportedBuiltInKeys.has(key))
   const applyDependsOnUnresolvedCapabilities = unresolvedAddedKeys.length > 0
   // Keep catalog cards in one predictable order regardless of saved or staged
   // selection. Moving a checked card changes what sits under the pointer and
@@ -187,8 +192,7 @@ function MetricsDialog({
   const hasAgentMetricCandidate = agentOutputSourceOptions(graph).some((source) => !source.disabledReason)
   const hasToolStepMetricCandidate = toolStepSourceOptions(graph).some((source) => !source.disabledReason)
   const hasNodeRuntimeMetricCandidate = nodeRuntimeSourceOptions(graph).some((source) => !source.disabledReason)
-  const { hasValidTool, hasCriticGate, cannotProduce: canvasCannotProduce } = canvasMetricAvailability(graph)
-  const unavailableBuiltInKeys = capabilitiesLoading || capabilitiesUnavailable
+  const unavailableBuiltInKeys = !availabilityKnown
     ? []
     : builtInEntries.flatMap((entry) => {
       const unavailable = !supportedBuiltInKeys.has(entry.key) || canvasCannotProduce(entry.key)
@@ -222,67 +226,42 @@ function MetricsDialog({
     return serverIssue ? { ...local, ready: false, detail: serverIssue } : local
   }
   const visibleCustomMetrics = customMetrics
-  const autosaveSignature = JSON.stringify({
-    builtIns: [...draftKeys].sort(),
-    customChanges,
-    customMetricIds,
-  })
-  const autosaveDraft = open && !disabled && !capabilitiesLoading && !capabilitiesUnavailable && dirty && !customMetricDraft && !customMetricDirty && !applyDependsOnUnresolvedCapabilities
-    ? { selectedKeys: [...draftKeys], customChanges, customMetricIds }
-    : null
-  const metricAutosave = useDialogAutosave({
-    draft: autosaveDraft,
-    signature: autosaveSignature,
-    onSave: async (draft) => {
-      setSaveError(undefined)
-      try {
-        await onApply(new Set(draft.selectedKeys), draft.customChanges, draft.customMetricIds)
-      } catch (error) {
-        setSaveError(error instanceof Error ? error.message : 'Could not save metric changes.')
-        throw error
-      }
-    },
+  const blockedReason = disabled ? 'Unlock the experiment to change its metrics.'
+    : customMetricDirty ? 'Add or cancel the custom metric to continue.'
+      : capabilitiesUnavailable ? 'Metric availability could not be loaded, so changes can’t be saved yet.'
+        : capabilitiesLoading || applyDependsOnUnresolvedCapabilities ? 'Checking metric availability…'
+          : selectingAutomatically ? 'Updating automatic selections…' : ''
+  const editor = useExplicitSave({
+    dirty,
+    canSave: !blockedReason,
+    save: () => onApply(draftKeys, customChanges, customMetricIds),
+    onClose,
+    failureMessage: 'Could not save metric changes.',
+    subject: 'your metrics',
   })
 
   useEffect(() => {
-    if (!open) {
-      wasOpenRef.current = false
-      previousAvailableBuiltInKeysRef.current = new Set()
-      return
-    }
-    if (wasOpenRef.current) return
-    wasOpenRef.current = true
-    previousAvailableBuiltInKeysRef.current = new Set(
-      builtInEntries.filter((entry) => supportedBuiltInKeys.has(entry.key) && !canvasCannotProduce(entry.key)).map((entry) => entry.key),
-    )
-    setDraftKeys(new Set(initialDraftSignature === undefined
-      ? initialDraftKeySet
-      : [...initialDraftKeySet].filter((key) => !canvasCannotProduce(key))))
-    setSaveError(undefined)
-    setCustomChanges([])
-    setCustomMetricIds(initialCustomMetricIds)
-    setStagedOrderAnnouncement('')
-    setCustomMetricDirty(false)
-    setCustomMetricPendingDelete(undefined)
-    setCustomMetricDraft(undefined)
-    // Seed once per open; availability transitions below preserve manual edits.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialDraftKeySet, metrics, initialCustomMetricIds, initialCustomMetricSignature])
-
-  useEffect(() => {
-    if (!open || capabilitiesLoading || capabilitiesUnavailable) return
+    if (!availabilityKnown) return
     const unavailable = new Set(unavailableBuiltInKeySignature ? unavailableBuiltInKeySignature.split('\u0000') : [])
-    const available = new Set(catalogBuiltIns.filter((entry) => !unavailable.has(entry.key)).map((entry) => entry.key))
+    const available = new Set(availableBuiltInKeys())
     const previous = previousAvailableBuiltInKeysRef.current
     previousAvailableBuiltInKeysRef.current = available
-    setDraftKeys((current) => {
+    if (!previous) {
+      // The dialog can open before availability is known.
+      setDraftKeys(suggestedKeys())
+      setAutomaticKeys(suggestedKeys())
+      return
+    }
+    const follow = (current: Set<string>) => {
       const next = new Set([...current].filter((key) => !unavailable.has(key)))
       for (const key of available) if (!previous.has(key)) next.add(key)
       return next.size === current.size && [...next].every((key) => current.has(key)) ? current : next
-    })
+    }
+    setDraftKeys(follow)
+    setAutomaticKeys(follow)
     // Catalog metadata is static; availability is represented by its signature.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, capabilitiesLoading, capabilitiesUnavailable, unavailableBuiltInKeySignature])
+  }, [availabilityKnown, unavailableBuiltInKeySignature])
 
   function toggle(key: string, checked: boolean) {
     const next = new Set(draftKeys)
@@ -292,7 +271,7 @@ function MetricsDialog({
   }
   function moveStagedCustomMetric(metric: DesignMetric, offset: -1 | 1) {
     if (!metric.id) return
-    setCustomMetricIds((current) => {
+    changeCustomMetricIds((current) => {
       const position = current.indexOf(metric.id!)
       const target = position + offset
       if (position < 0 || target < 0 || target >= current.length) return current
@@ -302,13 +281,9 @@ function MetricsDialog({
       return next
     })
   }
-  function requestClose() {
-    metricAutosave.flush()
-    onOpenChange(false)
-  }
   function deleteCustomMetric(metric: DesignMetric) {
     if (!metric.id) return
-    setCustomMetricIds((current) => current.filter((id) => id !== metric.id))
+    changeCustomMetricIds((current) => current.filter((id) => id !== metric.id))
     setCustomChanges((current) => current.filter((change) => change.metric.id !== metric.id))
     if (customMetricDraft?.id === metric.id) {
       setCustomMetricDraft(undefined)
@@ -319,19 +294,31 @@ function MetricsDialog({
   return (
     <>
     <NodeInspectorDialog
-      open={open}
-      onOpenChange={(nextOpen) => { if (!nextOpen) requestClose(); else onOpenChange(true) }}
+      open
+      onOpenChange={(nextOpen) => { if (!nextOpen) editor.requestClose() }}
       accent="var(--primary)"
       title={
         <>
           <Gauge className="size-5 text-primary" />
           <div className="min-w-0">
             <DialogTitle>Manage metrics</DialogTitle>
-            <DialogDescription className="mt-1">Select built-in metrics and create custom metrics from eligible canvas nodes. Changes save automatically.</DialogDescription>
+            <DialogDescription className="mt-1">Select built-in metrics and create custom metrics from eligible canvas nodes.</DialogDescription>
           </div>
         </>
       }
-      onClose={requestClose}
+      onClose={editor.requestClose}
+      busy={editor.saving}
+      footer={<>
+        {editor.showActions && <EditorSaveBar
+          saving={editor.saving}
+          error={editor.error}
+          status={blockedReason || undefined}
+          disabled={!!blockedReason}
+          onCancel={onClose}
+          onSave={() => void editor.save()}
+        />}
+        {editor.prompt}
+      </>}
       bodyClassName="grid min-h-0 grid-cols-1 space-y-0 overflow-y-auto p-0 md:grid-cols-2 md:overflow-hidden"
     >
           <section className="space-y-3 border-b p-4 md:overflow-y-auto md:border-r md:border-b-0" aria-labelledby="metric-section-built-in">
@@ -419,19 +406,18 @@ function MetricsDialog({
                   onDirtyChange={setCustomMetricDirty}
                   onSave={(metric, config) => {
                     setCustomChanges((current) => [...current.filter((change) => change.metric.id !== metric.id), { metric, config }])
-                    if (metric.id) setCustomMetricIds((current) => current.includes(metric.id!) ? current : [...current, metric.id!])
+                    if (metric.id) changeCustomMetricIds((current) => current.includes(metric.id!) ? current : [...current, metric.id!])
                     setCustomMetricDraft(undefined)
                     setCustomMetricDirty(false)
                   }}
                 />}
-            {saveError && <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"><p className="font-medium">Could not save metric changes</p><p className="mt-1">{saveError} Make another change to retry.</p></div>}
           </section>
     </NodeInspectorDialog>
     <Dialog open={Boolean(customMetricPendingDelete)} onOpenChange={(nextOpen) => { if (!nextOpen) setCustomMetricPendingDelete(undefined) }}>
       <DialogContent className="max-w-sm">
         <DialogHeader>
           <DialogTitle>Delete {customMetricPendingDelete?.name}?</DialogTitle>
-          <DialogDescription>This removes the custom metric and its reported source binding.</DialogDescription>
+          <DialogDescription>This removes the custom metric and its reported source binding when you save.</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button variant="outline" onClick={() => setCustomMetricPendingDelete(undefined)}>Cancel</Button>
@@ -578,7 +564,7 @@ export function MetricsEditor({
   const automaticSelectionChanged = savedBuiltInKeys.length !== defaultBuiltInKeys.length
     || defaultBuiltInKeys.some((key) => !savedBuiltInKeys.includes(key))
     || removedKeys.length !== (recommendations?.intentionally_removed_keys.length ?? 0)
-  const automaticSelection = useDialogAutosave({
+  const automaticSelection = useBackgroundSave({
     draft: !metricsDialogOpen && !disabled && graph && capabilitiesQuery.isSuccess && automaticSelectionChanged
       ? defaultBuiltInKeys
       : null,
@@ -605,17 +591,15 @@ export function MetricsEditor({
           {!hasActiveMetrics && <Plus className="size-3.5" />} {hasActiveMetrics ? 'Manage metrics' : 'Add metrics'}
         </Button>
       </div>
-      <MetricsDialog
-        open={metricsDialogOpen}
-        onOpenChange={(open) => {
-          setMetricsDialogOpen(open)
-        }}
+      {metricsDialogOpen && <MetricsDialog
+        onClose={() => setMetricsDialogOpen(false)}
         catalogBuiltIns={catalogBuiltIns}
         supportedBuiltInKeys={supportedBuiltInKeys}
         selectedKeys={savedBuiltInKeys}
         initialDraftKeys={defaultBuiltInKeys}
         capabilitiesLoading={capabilitiesQuery.isPending}
         capabilitiesUnavailable={!experimentId || capabilitiesQuery.isError}
+        selectingAutomatically={automaticSelection.status === 'saving'}
         disabled={disabled}
         metrics={normalized}
         measurementPlan={measurementPlan}
@@ -649,7 +633,7 @@ export function MetricsEditor({
           }
           await saveMetrics(draft.metrics, draft.measurementPlan, selectedKeys)
         }}
-      />
+      />}
     </div>
   )
 }

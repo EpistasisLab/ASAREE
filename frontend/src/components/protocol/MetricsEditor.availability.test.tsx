@@ -141,40 +141,40 @@ describe('built-in metric canvas availability', () => {
     await user.click(screen.getByRole('button', { name: 'Manage metrics' }))
     await waitFor(() => expect(screen.getByText('Built-in metrics loaded.')).toBeInTheDocument())
 
+    const saveButton = () => screen.queryByRole('button', { name: 'Save' })
     const toolCalls = screen.getByRole('checkbox', { name: /^Tool calls/ })
     expect(toolCalls).toBeChecked()
     expect(screen.getByRole('checkbox', { name: /^Critic approvals/ })).toBeChecked()
-    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1))
-    const selectedPlan = saved.mock.lastCall?.[1] as MeasurementPlan | undefined
-    expect(selectedPlan?.producers[0]?.outputs).toHaveProperty('tool_calls')
 
+    // The selection follows the canvas while the dialog is open. That is not
+    // the user's edit: it neither saves nor offers to.
     fireEvent.click(screen.getByRole('button', { name: 'Remove tool node', hidden: true }))
-
     await waitFor(() => expect(toolCalls).toHaveAttribute('aria-disabled', 'true'))
     expect(toolCalls).not.toBeChecked()
-    await waitFor(() => expect(saved).toHaveBeenCalledTimes(2))
-    const unselectedPlan = saved.mock.lastCall?.[1] as MeasurementPlan | undefined
-    expect(unselectedPlan?.producers[0]?.outputs).not.toHaveProperty('tool_calls')
     expect(screen.getByRole('checkbox', { name: /^Critic approvals/ })).not.toBeChecked()
-
     fireEvent.click(screen.getByRole('button', { name: 'Restore nodes', hidden: true }))
     await waitFor(() => expect(toolCalls).toBeChecked())
     expect(screen.getByRole('checkbox', { name: /^Critic approvals/ })).toBeChecked()
-    await waitFor(() => expect(saved).toHaveBeenCalledTimes(3))
+    expect(saveButton()).not.toBeInTheDocument()
+    expect(saved).not.toHaveBeenCalled()
 
     await user.click(toolCalls)
-    await waitFor(() => expect(saved).toHaveBeenCalledTimes(4))
+    await user.click(saveButton()!)
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1))
+    const selectedPlan = saved.mock.lastCall?.[1] as MeasurementPlan | undefined
+    expect(selectedPlan?.producers[0]?.outputs).toHaveProperty('critic_approvals')
+    expect(selectedPlan?.producers[0]?.outputs).not.toHaveProperty('tool_calls')
     expect(saved.mock.lastCall?.[2]).toMatchObject({ intentionally_removed_keys: ['tool_calls'] })
-    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     await user.click(screen.getByRole('button', { name: 'Manage metrics' }))
     expect(screen.getByRole('checkbox', { name: /^Tool calls/ })).not.toBeChecked()
 
     // Availability is also reconciled while the dialog is closed.
     await user.click(screen.getByRole('button', { name: 'Close' }))
     fireEvent.click(screen.getByRole('button', { name: 'Remove tool node' }))
-    await waitFor(() => expect(saved).toHaveBeenCalledTimes(5))
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(2))
     fireEvent.click(screen.getByRole('button', { name: 'Restore nodes' }))
-    await waitFor(() => expect(saved).toHaveBeenCalledTimes(6))
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(3))
     await user.click(screen.getByRole('button', { name: 'Manage metrics' }))
     expect(screen.getByRole('checkbox', { name: /^Tool calls/ })).toBeChecked()
   }, 10_000)

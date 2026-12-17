@@ -40,6 +40,7 @@ import { PROVIDER_META } from './nodes/ModelNode'
 import { PromptReferenceField } from './PromptReferenceField'
 import { PythonCodeEditor } from './PythonCodeEditor'
 import { useDialogDraft } from './useDialogDraft'
+import { EditorSaveBar } from './EditorSaveBar'
 import { useExplicitSave } from './useExplicitSave'
 import type { DesignFactor } from '@/types/experiments'
 import { Upload } from 'lucide-react'
@@ -1005,17 +1006,16 @@ function StandardFactorEditorDialog({
           )}
         </div>
 
-        {(editor.showActions || problem) && (
-          <div className="flex shrink-0 items-center justify-end gap-2 border-t px-4 py-3">
-            {editor.error
-              ? <p role="alert" className="mr-auto text-sm text-destructive">{editor.error}</p>
-              : <p role="status" className="mr-auto text-xs text-muted-foreground">{saving ? '' : problem || (dirty ? 'Unsaved changes' : '')}</p>}
-            {editor.showActions && <>
-              <Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button>
-              <Button disabled={saving || !!problem} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button>
-            </>}
-          </div>
-        )}
+        {(editor.showActions || problem) && <EditorSaveBar
+          saving={saving}
+          error={editor.error}
+          status={problem || (dirty ? 'Unsaved changes' : '')}
+          actions={editor.showActions}
+          disabled={!!problem}
+          saveLabel="Save factor"
+          onCancel={() => onOpenChange(false)}
+          onSave={() => void editor.save()}
+        />}
         {editor.prompt}
       </DialogContent>
     </Dialog>

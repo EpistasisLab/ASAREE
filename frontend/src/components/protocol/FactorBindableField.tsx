@@ -1,7 +1,7 @@
 import { displayFactorName } from '@/lib/factorLabels'
 import { useCallback, useState, type ReactNode } from 'react'
 import { useEdges, useNodes } from '@xyflow/react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { Split, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -73,7 +73,7 @@ export function FactorBindableField({
   toolServerId,
   boundFactorName,
   creationInToolbar,
-  onBind,
+  onCreate,
   onUnbind,
   children,
 }: {
@@ -110,7 +110,8 @@ export function FactorBindableField({
   boundFactorName?: string
   // Keep bound badges in the inspector when creation lives in the node dialog.
   creationInToolbar?: boolean
-  onBind: (factorName: string) => void
+  // Resolves once the factor and its binding are both confirmed.
+  onCreate: (factor: DesignFactor) => Promise<unknown>
   onUnbind: () => void
   // Receives the trigger/badge element to place -- e.g.
   // `(trigger) => (<Label className="flex items-center gap-1.5">Model{trigger}</Label>)`.
@@ -121,7 +122,6 @@ export function FactorBindableField({
   const [open, setOpen] = useState(false)
   const [levels, setLevels] = useState<string[]>(() => seedLevels(currentValue))
   const [levelLabels, setLevelLabels] = useState<string[]>(() => defaultFactorLevelLabels(`${nodeLabel}:${defaultLabel}`, 2, levelType))
-  const queryClient = useQueryClient()
   // This component only ever renders inside a node inspector on the canvas,
   // so the graph is right there in context -- no prop-drilling needed.
   const nodes = useNodes()
@@ -147,20 +147,7 @@ export function FactorBindableField({
   const existingNames = experimentQuery.data?.design_spec?.factors?.map((f) => f.name) ?? []
   const factorName = computeFactorName(nodeLabel, defaultLabel, existingNames)
 
-  const saveMutation = useMutation({
-    mutationFn: async (next: DesignFactor) => {
-      const experiment = await experimentsApi.get(experimentId!)
-      const existingFactors = experiment.design_spec?.factors ?? []
-      const nextFactors: DesignFactor[] = [...existingFactors.filter((f) => f.name !== next.name), next]
-      await experimentsApi.update(experimentId!, { design_spec: { ...experiment.design_spec, factors: nextFactors } })
-      return next
-    },
-    onSuccess: (next) => {
-      onBind(next.name)
-      queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-      queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-    },
-  })
+  const saveMutation = useMutation({ mutationFn: onCreate })
 
   if (boundFactorName) {
     return children(
@@ -219,6 +206,7 @@ export function FactorBindableField({
           </TooltipProvider>,
         )}
         <FactorEditorDialog
+          isNew
           open={open}
           onOpenChange={setOpen}
           toolServerId={toolServerId}
@@ -242,9 +230,10 @@ export function FactorBindableField({
       open={open}
       onOpenChange={(next) => {
         if (!next) {
-          setOpen(false)
+          if (!saveMutation.isPending) setOpen(false)
           return
         }
+        saveMutation.reset()
         leaveInspector(() => {
           const nextLevels = seedLevels(currentValue)
           setLevels(nextLevels)
@@ -362,8 +351,9 @@ export function FactorBindableField({
             saveMutation.mutate({ name: factorName, levels: parsedLevels, level_labels: labels, level_type: levelType })
           }}
         >
-          Save
+          {saveMutation.isPending ? 'Saving…' : 'Save'}
         </Button>
+        {saveMutation.error && <p role="alert" className="text-xs text-destructive">{saveMutation.error.message}</p>}
       </PopoverContent>
     </Popover>,
   )

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, authApi, protocolsApi, setStoredAccessToken } from '@/api/client'
 import { AppHeader } from '@/components/AppHeader'
 import { LeaveGuardProvider } from '@/components/LeaveGuardProvider'
+import { FactorEditorDialog } from '@/components/protocol/FactorEditorDialog'
 import { ProtocolCanvas } from '@/components/protocol/ProtocolCanvas'
 import { AuthProvider } from '@/contexts/AuthContext'
 import { appRoutes } from '@/routes'
@@ -194,6 +195,26 @@ describe('leaving a page with unsaved edits', () => {
     click('Log out')
     expect(await screen.findByText('Elsewhere')).toBeInTheDocument()
     expect(order).toEqual(['save', 'logout'])
+  })
+
+  it('covers a factor editor the same way', async () => {
+    const save = vi.fn().mockResolvedValue(undefined)
+    const router = createMemoryRouter([{
+      path: '*',
+      element: <LeaveGuardProvider><Routes>
+        <Route path="/design" element={<FactorEditorDialog open onOpenChange={vi.fn()} onSave={save}
+          factor={{ name: 'Tone', level_type: 'string', levels: ['a', 'b'], level_labels: ['first', 'second'] }} />} />
+        <Route path="*" element={<p>Elsewhere</p>} />
+      </Routes></LeaveGuardProvider>,
+    }], { initialEntries: ['/first', '/design'], initialIndex: 1 })
+    render(<RouterProvider router={router} />)
+    fireEvent.change(screen.getByLabelText('Level 1 label'), { target: { value: 'renamed' } })
+    await act(() => router.navigate(-1))
+    await prompt()
+    expect(save).not.toHaveBeenCalled()
+    click('Save & Continue')
+    expect(await screen.findByText('Elsewhere')).toBeInTheDocument()
+    expect(save).toHaveBeenCalledTimes(1)
   })
 
   it('still routes the real app, including its relative redirect', async () => {

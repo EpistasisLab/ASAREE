@@ -11,6 +11,7 @@ import { FactorBindableField } from './FactorBindableField'
 import { NodeInspectorDialog } from './NodeInspectorDialog'
 import { NodeRunOutputPanel } from './NodeRunOutputPanel'
 import { RESIZE_HANDLE_CLASSNAME, useResizablePane } from './useResizablePane'
+import type { DesignFactor } from '@/types/experiments'
 import type { CriticGateNodeConfig, CriticGateNodeData, NodeRunState, ProtocolNode } from '@/types/protocols'
 
 const ACCENT = nodeAccent('critic_gate')
@@ -30,7 +31,7 @@ export function CriticGateNodeInspector({
   experimentId,
   nodeRun,
   onChange,
-  onBindFactor,
+  onCreateFactor,
   onDelete,
   onClose,
 }: {
@@ -38,9 +39,9 @@ export function CriticGateNodeInspector({
   experimentId: string | null
   nodeRun?: NodeRunState
   onChange: (nodeId: string, data: CriticGateNodeData) => void
-  // The factor is already saved by the time it binds, so this goes straight to
-  // the canvas instead of into the inspector's draft.
-  onBindFactor: (nodeId: string, fieldPath: string, factorName: string) => void
+  // Writes the factor and its binding itself, so it bypasses the inspector's
+  // draft. FactorBindableField makes sure there are no unsaved edits first.
+  onCreateFactor: (factor: DesignFactor, field: { nodeId: string; fieldPath: string }) => Promise<unknown>
   onDelete: (nodeId: string) => void
   onClose: () => void
 }) {
@@ -63,10 +64,6 @@ export function CriticGateNodeInspector({
 
   function patchConfig(patch: Partial<CriticGateNodeConfig>) {
     onChange(node!.id, { ...data, config: { ...config, ...patch } })
-  }
-
-  function bindFactor(fieldPath: string, factorName: string) {
-    onBindFactor(node!.id, fieldPath, factorName)
   }
 
   function unbindFactor(fieldPath: string) {
@@ -100,7 +97,7 @@ export function CriticGateNodeInspector({
               nodeLabel={data.label || 'Critic Gate'}
               levelType="boolean"
               boundFactorName={bindings['config.enabled']}
-              onBind={(name) => bindFactor('config.enabled', name)}
+              onCreate={(factor) => onCreateFactor(factor, { nodeId: node.id, fieldPath: 'config.enabled' })}
               onUnbind={() => unbindFactor('config.enabled')}
             >
               {(trigger) => (

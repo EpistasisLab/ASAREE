@@ -77,8 +77,7 @@ describe('DesignTab design generation', () => {
     vi.spyOn(experimentsApi, 'validateMeasurementPlan').mockResolvedValue({ valid: true, issues: [] })
     const openConnectorFactor = vi.fn()
     const handle: ProtocolCanvasHandle = {
-      openConnectorFactor, bindFactor: vi.fn(), removeFactorBindings: vi.fn(),
-      renameFactorBindings: vi.fn(), setFactorBaseline: vi.fn(), editFactor: vi.fn(),
+      openConnectorFactor, createFactor: vi.fn(), deleteFactor: vi.fn(), editFactor: vi.fn(),
     }
     render(<QueryClientProvider client={client}><DesignTab experiment={experiment} protocolId="protocol-1" canvasRef={{ current: handle }} onDesignUpdatePendingChange={vi.fn()} /></QueryClientProvider>)
     await user.click(screen.getByRole('button', { name: 'Add factor' }))
@@ -106,8 +105,7 @@ describe('DesignTab design generation', () => {
     vi.spyOn(experimentsApi, 'getMeasurementCapabilities').mockResolvedValue({ outputs: {} })
     vi.spyOn(experimentsApi, 'validateMeasurementPlan').mockResolvedValue({ valid: true, issues: [] })
     const handle: ProtocolCanvasHandle = {
-      openConnectorFactor: vi.fn(), bindFactor: vi.fn(), removeFactorBindings: vi.fn(),
-      renameFactorBindings: vi.fn(), setFactorBaseline: vi.fn(), editFactor: vi.fn(),
+      openConnectorFactor: vi.fn(), createFactor: vi.fn(), deleteFactor: vi.fn(), editFactor: vi.fn(),
     }
     render(<QueryClientProvider client={client}><DesignTab experiment={experiment} protocolId="protocol-1" canvasRef={{ current: handle }} onDesignUpdatePendingChange={vi.fn()} /></QueryClientProvider>)
     await user.click(screen.getByRole('button', { name: 'Add factor' }))
@@ -128,8 +126,7 @@ describe('DesignTab design generation', () => {
     vi.spyOn(experimentsApi, 'getMeasurementCapabilities').mockResolvedValue({ outputs: {} })
     vi.spyOn(experimentsApi, 'validateMeasurementPlan').mockResolvedValue({ valid: true, issues: [] })
     const handle: ProtocolCanvasHandle = {
-      openConnectorFactor: vi.fn(), bindFactor: vi.fn(), removeFactorBindings: vi.fn(),
-      renameFactorBindings: vi.fn(), setFactorBaseline: vi.fn(), editFactor: vi.fn(),
+      openConnectorFactor: vi.fn(), createFactor: vi.fn(), deleteFactor: vi.fn(), editFactor: vi.fn(),
     }
     render(<QueryClientProvider client={client}><DesignTab experiment={experiment} protocolId="protocol-1" canvasRef={{ current: handle }} onDesignUpdatePendingChange={vi.fn()} /></QueryClientProvider>)
     await user.click(screen.getByRole('button', { name: 'Edit factor' }))

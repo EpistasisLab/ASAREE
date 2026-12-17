@@ -17,7 +17,7 @@ it('keeps the dialog open after removal and permits choosing another factor type
   const { rerender } = render(<DatasetFactorDialog datasetNodeId="dataset" graph={graph} factors={[{ name: 'Dataset enabled', level_type: 'boolean', levels: [false, true] }]} onClose={close} onSave={vi.fn()} onRemove={remove} />)
   fireEvent.click(screen.getByRole('button', { name: 'Remove factor' }))
   await waitFor(() => expect(remove).toHaveBeenCalledWith('Dataset enabled'))
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Remove factor' })).toBeEnabled())
   expect(close).not.toHaveBeenCalled()
   const updated = { ...graph, nodes: graph.nodes.map((node) => ({ ...node, data: { ...node.data, factor_bindings: {} } })) }
   rerender(<DatasetFactorDialog datasetNodeId="dataset" graph={updated} factors={[]} onClose={close} onSave={vi.fn()} onRemove={remove} />)

@@ -15,7 +15,7 @@ export const AUTOSAVE_DELAY_MS = 800
 //
 // Two kinds of write share it:
 // - autosave: best-effort, debounced, for canvas edits (drag, wiring, adds).
-// - commitNodeData: an explicit Save. Resolves only once the server has
+// - commitNodes / commitNodeData: an explicit Save. Resolves only once the server has
 //   confirmed, and the canvas shows the new data only then -- applying it
 //   earlier would let autosave quietly persist a Save the user saw fail.
 export function useGraphPersistence({ protocolId, initialGraph, nodes, edges, setNodes }: {
@@ -112,21 +112,20 @@ export function useGraphPersistence({ protocolId, initialGraph, nodes, edges, se
   // session before the canvas unmounts. Best-effort, so never a reason to stay.
   useLeaveGuard({ isBlocking: () => false, beforeLeave: () => autosave().then(() => true) })
 
-  const commitNodeData = useCallback(
-    (nodeId: string, apply: (current: Node['data']) => Node['data']) => {
-      const applyTo = (current: Node[]) =>
-        current.map((node) => (node.id === nodeId ? { ...node, data: apply(node.data) } : node))
-      return enqueue(async () => {
-        if (!nodesRef.current.some((node) => node.id === nodeId)) throw new Error('This node is no longer on the canvas.')
-        await send(toPersistedGraph(applyTo(nodesRef.current), edgesRef.current))
-        // The ref too: an autosave queued behind this one can start before
-        // React re-renders, and would send the pre-Save node back.
-        nodesRef.current = applyTo(nodesRef.current)
-        setNodes(applyTo)
-      })
-    },
-    [enqueue, send, setNodes],
-  )
+  // `update` is applied to the nodes as they are when the request is sent, and
+  // again to whatever they are once it is confirmed.
+  const commitNodes = useCallback((update: (nodes: Node[]) => Node[]) => enqueue(async () => {
+    await send(toPersistedGraph(update(nodesRef.current), edgesRef.current))
+    // The ref too: an autosave queued behind this one can start before React
+    // re-renders, and would send the pre-Save nodes back.
+    nodesRef.current = update(nodesRef.current)
+    setNodes(update)
+  }), [enqueue, send, setNodes])
 
-  return { commitNodeData }
+  const commitNodeData = useCallback((nodeId: string, apply: (current: Node['data']) => Node['data']) => commitNodes((current) => {
+    if (!current.some((node) => node.id === nodeId)) throw new Error('This node is no longer on the canvas.')
+    return current.map((node) => (node.id === nodeId ? { ...node, data: apply(node.data) } : node))
+  }), [commitNodes])
+
+  return { commitNodes, commitNodeData }
 }

@@ -1,6 +1,6 @@
 import { FactorNameInput } from './FactorNameInput'
-import { useState } from 'react'
 import { useDialogDraft } from './useDialogDraft'
+import { useExplicitSave } from './useExplicitSave'
 import { ArrowDown, ArrowUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -18,9 +18,7 @@ export function SubAgentFactorEditor({ graph, factor, open, onOpenChange, onSave
   onSave: (factor: DesignFactor) => void | Promise<unknown>
   onRemove?: () => Promise<unknown>
 }) {
-  const { draft, setDraft } = useDialogDraft(factor, { open, sessionKey: factor.name })
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
+  const { draft, setDraft, dirty } = useDialogDraft(factor, { open, sessionKey: factor.name })
   const labels = draft.level_labels ?? []
   function move(index: number, offset: number) {
     const levels = [...draft.levels]
@@ -29,19 +27,16 @@ export function SubAgentFactorEditor({ graph, factor, open, onOpenChange, onSave
     ;[nextLabels[index], nextLabels[index + offset]] = [nextLabels[index + offset], nextLabels[index]]
     setDraft({ ...draft, levels, level_labels: nextLabels })
   }
-  async function commit(remove = false) {
-    setSaving(true)
-    setError('')
-    try {
-      if (remove) await onRemove?.()
-      else await onSave({ ...draft, name: draft.name.trim(), level_labels: labels.map((label) => label.trim()) })
-      onOpenChange(false)
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not save the sub-agent factor.')
-    } finally { setSaving(false) }
-  }
   const valid = draft.name.trim() && labels.length === draft.levels.length && labels.every((label) => label.trim()) && new Set(labels.map((label) => label.trim())).size === labels.length
-  return <Dialog open={open} onOpenChange={(open) => !saving && onOpenChange(open)}>
+  const editor = useExplicitSave({
+    dirty: open && dirty,
+    canSave: !!valid,
+    save: () => onSave({ ...draft, name: draft.name.trim(), level_labels: labels.map((label) => label.trim()) }),
+    onClose: () => onOpenChange(false),
+    failureMessage: 'Could not save the sub-agent factor.',
+  })
+  const { saving, error } = editor
+  return <Dialog open={open} onOpenChange={(open) => (open ? onOpenChange(true) : editor.requestClose())}>
     <DialogContent className="sm:max-w-xl">
       <DialogHeader>
         <DialogTitle>{factor.level_type === 'sub_agent_toggle' ? 'All sub-agents on/off' : 'Sub-Agents as levels'}</DialogTitle>
@@ -67,10 +62,11 @@ export function SubAgentFactorEditor({ graph, factor, open, onOpenChange, onSave
           })}
         </div>
         <p className="text-xs text-muted-foreground">Individual sub-agent switches are controlled by this connector. Changes require design review and regeneration.</p>
-        {onRemove && <div className="space-y-1"><Button variant="destructive" size="sm" disabled={saving} onClick={() => void commit(true)}>Remove factor</Button><p className="text-xs text-muted-foreground">Removing this factor enables all connected sub-agents and restores their individual controls.</p></div>}
+        {onRemove && <div className="space-y-1"><Button variant="destructive" size="sm" disabled={saving} onClick={() => void editor.run(() => onRemove()).then((removed) => removed && onOpenChange(false))}>Remove factor</Button><p className="text-xs text-muted-foreground">Removing this factor enables all connected sub-agents and restores their individual controls.</p></div>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
-      <DialogFooter><Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button><Button disabled={saving || !valid} onClick={() => void commit()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>
+      {editor.showActions && <DialogFooter><Button variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>Cancel</Button><Button disabled={saving || !valid} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>}
+      {editor.prompt}
     </DialogContent>
   </Dialog>
 }

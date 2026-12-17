@@ -1,6 +1,8 @@
 import { FactorNameInput } from './FactorNameInput'
 import { factorScopeLabel, factorRecipients } from '@/lib/sharedFactors'
 import { useState } from 'react'
+import { useExplicitSave } from './useExplicitSave'
+import { useSeededDraft } from './useSeededDraft'
 import { ArrowDown, ArrowUp, Split } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -45,12 +47,10 @@ export function DatasetFactorDialog({ datasetNodeId, graph, factors, initialMode
     }
     return nextMode === 'boolean' ? factor : reconcileDatasetFactor(factor, graph, ownerId)
   }
-  const [draft, setDraft] = useState<DesignFactor>(() => {
+  const { draft, setDraft, reseed, dirty } = useSeededDraft<DesignFactor>(() => {
     const factor = initialMode ? seed(mode, agentId) : initial ?? seed(mode, agentId)
     return { ...factor, level_type: factor.level_type ?? 'boolean', level_labels: factor.level_labels ?? factor.levels.map((level) => level ? 'Enabled' : 'Disabled') }
   })
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
   const ownerId = mode === 'boolean' ? datasetNodeId : agentId
   const current = existingFor(ownerId, mode === 'boolean' ? 'config.enabled' : DATASET_FACTOR_PATH)
   const affected = mode === 'boolean' ? [dataset] : connectedDatasets(graph, agentId)
@@ -61,8 +61,8 @@ export function DatasetFactorDialog({ datasetNodeId, graph, factors, initialMode
   const labels = draft.level_labels ?? []
   function change(nextMode: Mode, nextAgentId = agentId) {
     setMode(nextMode)
-    setDraft(seed(nextMode, nextAgentId))
-    setError('')
+    reseed(seed(nextMode, nextAgentId))
+    editor.clearError()
   }
   function move(index: number, offset: number) {
     const levels = [...draft.levels]
@@ -71,22 +71,17 @@ export function DatasetFactorDialog({ datasetNodeId, graph, factors, initialMode
     ;[nextLabels[index], nextLabels[index + offset]] = [nextLabels[index + offset], nextLabels[index]]
     setDraft({ ...draft, levels, level_labels: nextLabels })
   }
-  async function commit(remove = false) {
-    if (!remove && blockedReason) return
-    setSaving(true)
-    setError('')
-    try {
-      if (remove && current) await onRemove(current.name)
-      else {
-        await onSave({ ...draft, name: draft.name.trim(), level_labels: labels.map((label) => label.trim()) }, ownerId, current?.name)
-        onClose()
-      }
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not save the dataset factor.')
-    } finally { setSaving(false) }
-  }
   const valid = draft.name.trim() && ownerId && labels.length === draft.levels.length && labels.every((label) => label.trim()) && new Set(labels.map((label) => label.trim())).size === labels.length
-  return <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
+  const editor = useExplicitSave({
+    dirty,
+    savableAsIs: !current || (current.level_type ?? 'boolean') !== draft.level_type,
+    canSave: !!valid && !blockedReason,
+    save: () => onSave({ ...draft, name: draft.name.trim(), level_labels: labels.map((label) => label.trim()) }, ownerId, current?.name),
+    onClose,
+    failureMessage: 'Could not save the dataset factor.',
+  })
+  const { saving, error } = editor
+  return <Dialog open onOpenChange={(open) => !open && editor.requestClose()}>
     <DialogContent className="sm:max-w-xl">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2"><Split className="size-5 text-chart-2" />Dataset factor</DialogTitle>
@@ -95,10 +90,7 @@ export function DatasetFactorDialog({ datasetNodeId, graph, factors, initialMode
       <div className="space-y-4">
         {agents.length > 0 && <p className="text-xs text-muted-foreground">Applies to: {factorScopeLabel(graph, datasetNodeId, 'dataset')}</p>}
         <div className="space-y-2"><Label>Factor type</Label><div className="flex flex-wrap gap-2">{(Object.keys(modes) as Mode[]).map((value) => <Button key={value} size="sm" variant={mode === value ? 'default' : unavailable(value) ? 'secondary' : 'outline'} aria-pressed={mode === value} className={unavailable(value) ? 'border-dashed border-border' : undefined} title={unavailable(value)} disabled={saving} onClick={() => change(value)}>{modes[value]}</Button>)}</div></div>
-        {legacy && <div className="space-y-2 rounded-md border p-3"><p className="text-xs text-muted-foreground">This Dataset has an existing configuration factor: {legacy.name}. Remove it before creating a Dataset factor.</p><Button variant="destructive" size="sm" disabled={saving} onClick={async () => {
-          setSaving(true)
-          try { await onRemove(legacy.name) } catch (error) { setError(error instanceof Error ? error.message : 'Could not remove the dataset factor.') } finally { setSaving(false) }
-        }}>Remove configuration factor</Button></div>}
+        {legacy && <div className="space-y-2 rounded-md border p-3"><p className="text-xs text-muted-foreground">This Dataset has an existing configuration factor: {legacy.name}. Remove it before creating a Dataset factor.</p><Button variant="destructive" size="sm" disabled={saving} onClick={() => void editor.run(() => onRemove(legacy.name))}>Remove configuration factor</Button></div>}
         {blockedReason ? <p role="status" className="rounded-md border p-3 text-sm text-muted-foreground">{blockedReason}</p> : <>
         <p className="text-xs text-muted-foreground">{mode === 'boolean' ? 'Enable or disable this Dataset node.' : mode === 'dataset_selection' ? 'Each cell receives exactly one connected dataset.' : 'Each cell enables every connected dataset, including deactivated datasets, or disables them all.'}</p>
         <div className="space-y-2"><Label htmlFor="dataset-factor-name">Factor name</Label><FactorNameInput id="dataset-factor-name" value={draft.name} disabled={saving} onValueChange={(name) => setDraft({ ...draft, name })} /></div>
@@ -112,10 +104,11 @@ export function DatasetFactorDialog({ datasetNodeId, graph, factors, initialMode
         </div>)}</div>
         <p className="text-xs text-muted-foreground">Shared factors require matching Dataset connections. Changes require design review and regeneration.</p>
         </>}
-        {current && <Button variant="destructive" size="sm" disabled={saving} onClick={() => void commit(true)}>Remove factor</Button>}
+        {current && <Button variant="destructive" size="sm" disabled={saving} onClick={() => void editor.run(() => onRemove(current.name))}>Remove factor</Button>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
-      <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || !!blockedReason} onClick={() => void commit()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>
+      {editor.showActions && <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || !!blockedReason} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>}
+      {editor.prompt}
     </DialogContent>
   </Dialog>
 }

@@ -110,6 +110,7 @@ export function NodeInspectorDialog({
   }
 
   const saving = session?.saving ?? false
+  const leaving = session?.leaving ?? false
   const incomplete = missingFields.length > 0
 
   function requestClose() {
@@ -123,9 +124,14 @@ export function NodeInspectorDialog({
     session?.discard()
     onClose()
   }
+  function saveDraft() {
+    setPrompt(null)
+    if (leaving) session?.resolveLeave('save')
+    else void session?.save()
+  }
   function requestSave() {
     if (incomplete) setPrompt('incomplete-save')
-    else void session?.save()
+    else saveDraft()
   }
 
   return (
@@ -180,25 +186,15 @@ export function NodeInspectorDialog({
           </div>
         )}
         <UnsavedChangesDialog
-          open={prompt === 'discard' || !!session?.pendingLeave}
-          onKeepEditing={() => { setPrompt(null); session?.cancelLeave() }}
+          open={prompt === 'discard' || (leaving && prompt === null)}
+          saveLabel={leaving ? 'Save & Continue' : undefined}
+          onKeepEditing={() => { setPrompt(null); session?.resolveLeave('stay') }}
           onDiscard={() => {
-            const next = session?.pendingLeave
-            if (!next) return discardAndClose()
-            session.cancelLeave()
-            session.discard()
-            next()
+            if (!leaving) return discardAndClose()
+            setPrompt(null)
+            session?.resolveLeave('discard')
           }}
-          saveLabel={session?.pendingLeave ? 'Save & Continue' : undefined}
-          onSave={() => {
-            const next = session?.pendingLeave
-            if (!next) {
-              setPrompt(null)
-              return requestSave()
-            }
-            session.cancelLeave()
-            void session.save(next)
-          }}
+          onSave={requestSave}
         />
         <Dialog open={prompt === 'incomplete-close' || prompt === 'incomplete-save'} onOpenChange={(next) => !next && setPrompt(null)}>
           <DialogContent showCloseButton={false} className="sm:max-w-md">
@@ -213,9 +209,7 @@ export function NodeInspectorDialog({
             <DialogFooter>
               <Button variant="outline" onClick={() => setPrompt(null)}>Go back</Button>
               <Button onClick={() => {
-                const saveFirst = prompt === 'incomplete-save'
-                setPrompt(null)
-                if (saveFirst) void session?.save()
+                if (prompt === 'incomplete-save') saveDraft()
                 else onClose()
               }}>{prompt === 'incomplete-save' ? 'Save anyway' : 'Close anyway'}</Button>
             </DialogFooter>

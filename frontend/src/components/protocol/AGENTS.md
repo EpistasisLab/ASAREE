@@ -30,6 +30,8 @@ Before changing datasets, factors, revisions, execution/results, or measurements
   Save, Cancel, and discard prompts to `NodeInspectorDialog`. Wrap any inspector action that
   opens another editor in `useLeaveInspector()`. Send canvas graph writes through
   `useGraphPersistence.ts`, whose queue stops an older full-graph PATCH from landing last.
+- Anything leaving the page could lose registers with `useLeaveGuard()` (`lib/leaveGuard.ts`).
+  Don't call React Router's `useBlocker` elsewhere: only one blocker works at a time.
 - `ProtocolCanvas.tsx` dataset synchronization must seed its comparison ref from the loaded
   graph and never PATCH on mount. A notebook-created experiment can have stored datasets
   without Dataset nodes; mount-time reconciliation would detach them.

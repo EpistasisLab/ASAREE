@@ -8,6 +8,7 @@ import { CreateExperimentFromFileDialog } from '@/components/CreateExperimentFro
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useAuth } from '@/hooks/useAuth'
+import { useRequestLeave } from '@/lib/leaveGuard'
 import { cn } from '@/lib/utils'
 
 const NAV_LINKS = [
@@ -38,9 +39,18 @@ export function AppHeader() {
     },
   })
 
+  const requestLeave = useRequestLeave()
+  const [loggingOut, setLoggingOut] = useState(false)
   async function handleLogout() {
-    await logout()
-    navigate('/login')
+    setLoggingOut(true)
+    try {
+      // Before logout, not after: saves need the session it is about to end.
+      if (!(await requestLeave())) return
+      await logout()
+      navigate('/login')
+    } finally {
+      setLoggingOut(false)
+    }
   }
 
   return (
@@ -137,7 +147,7 @@ export function AppHeader() {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <Button variant="outline" size="sm" onClick={handleLogout}>
+          <Button variant="outline" size="sm" disabled={loggingOut} onClick={handleLogout}>
             Log out
           </Button>
         </div>

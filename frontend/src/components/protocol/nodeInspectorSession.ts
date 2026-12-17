@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { Node } from '@xyflow/react'
+import { useLeaveGuard } from '@/lib/leaveGuard'
 import { canonicalJson } from '@/lib/protocolGraph'
 import { useUnloadWarning } from '@/lib/useUnloadWarning'
 import { mergeNodeDraft, nodeDraftError } from './nodeDraft'
@@ -11,15 +12,20 @@ export interface NodeInspectorSession {
   saving: boolean
   error: string | null
   // Persists the draft, then runs `then` (closing the inspector, by default).
-  // On failure the draft and the inspector both stay.
-  save: (then?: () => void) => Promise<void>
+  // On failure the draft and the inspector both stay, and it resolves false.
+  save: (then?: () => void) => Promise<boolean>
   discard: () => void
   // An action that leaves the draft behind (opening a factor editor, adding a
   // connector node). Runs now when there is nothing to lose, otherwise waits
   // for the user to save or discard.
   leave: (action: () => void) => void
-  pendingLeave: (() => void) | null
-  cancelLeave: () => void
+  leaving: boolean
+  resolveLeave: (choice: 'save' | 'discard' | 'stay') => void
+}
+
+interface PendingLeave {
+  go: () => void
+  stay: () => void
 }
 
 const SessionContext = createContext<NodeInspectorSession | null>(null)
@@ -47,21 +53,28 @@ export function useNodeInspectorDraft({ node, locked, commit, onClose }: {
   const [stored, setStored] = useState<{ nodeId: string; base: NodeData; data: NodeData } | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null)
+  const [leaving, setLeaving] = useState(false)
+  const pendingLeaveRef = useRef<PendingLeave | null>(null)
+  const setPendingLeave = useCallback((next: PendingLeave | null) => {
+    const previous = pendingLeaveRef.current
+    pendingLeaveRef.current = next
+    setLeaving(next !== null)
+    return previous
+  }, [])
   const draft = stored && stored.nodeId === node?.id ? stored : null
   const draftRef = useRef(draft)
   draftRef.current = draft
   const nodeRef = useRef(node)
   nodeRef.current = node
-  const savingRef = useRef(false)
+  const inFlightRef = useRef<Promise<boolean> | null>(null)
 
   const nodeId = node?.id
   useEffect(() => {
     // Closing or switching nodes ends the edit, however it happened.
     setStored(null)
     setError(null)
-    setPendingLeave(null)
-  }, [nodeId])
+    return () => { setPendingLeave(null)?.stay() }
+  }, [nodeId, setPendingLeave])
 
   const data = useMemo(
     () => (draft && node ? mergeNodeDraft(draft.base, draft.data, node.data) : node?.data),
@@ -83,52 +96,77 @@ export function useNodeInspectorDraft({ node, locked, commit, onClose }: {
     setError(null)
   }, [])
 
-  const save = useCallback(async (then: () => void = onClose) => {
-    if (savingRef.current) return
+  const save = useCallback((then: () => void = onClose): Promise<boolean> => {
+    if (inFlightRef.current) return inFlightRef.current
     const snapshot = draftRef.current
     if (!snapshot) {
       then()
-      return
+      return Promise.resolve(true)
     }
     const invalid = locked
       ? 'Unlock the experiment before saving changes.'
       : nodeDraftError(nodeRef.current?.type, snapshot.data)
     if (invalid) {
       setError(invalid)
-      return
+      return Promise.resolve(false)
     }
-    savingRef.current = true
     setSaving(true)
     setError(null)
-    try {
-      await commit(snapshot.nodeId, (current) => mergeNodeDraft(snapshot.base, snapshot.data, current))
-    } catch (failure) {
+    const request = commit(snapshot.nodeId, (current) => mergeNodeDraft(snapshot.base, snapshot.data, current))
+    inFlightRef.current = request.then(() => {
+      if (nodeRef.current?.id !== snapshot.nodeId) return true
+      // A tool refresh landed while the request was in flight: that part is
+      // not saved yet, so keep the inspector open on it.
+      if (draftRef.current !== snapshot) return false
+      draftRef.current = null
+      setStored(null)
+      then()
+      return true
+    }, (failure: unknown) => {
       setError(failure instanceof Error && failure.message ? `Could not save: ${failure.message}` : 'Could not save changes. Try again.')
-      return
-    } finally {
-      savingRef.current = false
+      return false
+    }).finally(() => {
+      inFlightRef.current = null
       setSaving(false)
-    }
-    if (nodeRef.current?.id !== snapshot.nodeId) return
-    // A tool refresh landed while the request was in flight: that part is not
-    // saved yet, so keep the inspector open on it.
-    if (draftRef.current !== snapshot) return
-    setStored(null)
-    then()
+    })
+    return inFlightRef.current
   }, [commit, locked, onClose])
 
   const dirty = draft !== null
+  const ask = useCallback((next: PendingLeave) => {
+    setPendingLeave(next)?.stay()
+  }, [setPendingLeave])
   const leave = useCallback((action: () => void) => {
-    if (savingRef.current) return
-    if (draftRef.current) setPendingLeave(() => action)
+    if (inFlightRef.current) return
+    if (draftRef.current) ask({ go: action, stay: () => undefined })
     else action()
-  }, [])
-  const cancelLeave = useCallback(() => setPendingLeave(null), [])
+  }, [ask])
+  const resolveLeave = useCallback((choice: 'save' | 'discard' | 'stay') => {
+    const pending = setPendingLeave(null)
+    if (!pending) return
+    if (choice === 'stay') pending.stay()
+    else if (choice === 'discard') {
+      draftRef.current = null
+      discard()
+      pending.go()
+    } else void save(() => undefined).then((saved) => (saved ? pending.go() : pending.stay()))
+  }, [discard, save, setPendingLeave])
+
+  // Leaving the page: an active save is waited for, unsaved edits are asked
+  // about, and a failed save keeps the user here with its error showing.
+  useLeaveGuard({
+    isBlocking: () => draftRef.current !== null || inFlightRef.current !== null,
+    beforeLeave: () => {
+      if (inFlightRef.current) return inFlightRef.current
+      if (!draftRef.current) return Promise.resolve(true)
+      return new Promise((resolve) => ask({ go: () => resolve(true), stay: () => resolve(false) }))
+    },
+  })
   useUnloadWarning(dirty || saving)
 
   const session = useMemo<NodeInspectorSession>(
-    () => ({ dirty, saving, error, save, discard, leave, pendingLeave, cancelLeave }),
-    [dirty, saving, error, save, discard, leave, pendingLeave, cancelLeave],
+    () => ({ dirty, saving, error, save, discard, leave, leaving, resolveLeave }),
+    [dirty, saving, error, save, discard, leave, leaving, resolveLeave],
   )
   return { data, change, session }
 }

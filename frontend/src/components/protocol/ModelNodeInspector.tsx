@@ -6,7 +6,6 @@ import { nodeAccent } from '@/lib/nodeAccent'
 import { Button } from '@/components/ui/button'
 import { ConnectionStatusBadge, useConnectionCheck } from '@/components/LlmConnectionCheck'
 import { CreateCredentialDialog } from '@/components/CreateCredentialDialog'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -41,11 +40,6 @@ export function ModelNodeInspector({
   onClose: () => void
 }) {
   const [credentialDialogOpen, setCredentialDialogOpen] = useState(false)
-  // Shown instead of closing outright when a required field (see ModelNode.tsx's
-  // matching warning-triangle check) is still empty -- lets the user close
-  // anyway rather than trapping them in the inspector, but makes sure they
-  // saw it first. Same convention as ReasonActPatternNodeInspector.
-  const [pendingCloseWarning, setPendingCloseWarning] = useState(false)
   // Every provider now has a real per-user credential (credential_resolver.py's
   // SUPPORTED_PROVIDERS) -- no more "informational, nothing to set up" branch.
   const provider = node?.data.config?.provider
@@ -80,14 +74,6 @@ export function ModelNodeInspector({
   if (config.max_tokens == null) missingFields.push('Max tokens')
   if (capabilitiesPending) missingFields.push(capabilitiesError ?? 'Model capabilities are still loading')
 
-  function requestClose() {
-    if (missingFields.length > 0) {
-      setPendingCloseWarning(true)
-      return
-    }
-    onClose()
-  }
-
   function patchConfig(patch: Partial<ModelNodeConfig>) {
     onChange(node!.id, { ...data, config: { ...config, ...patch } })
   }
@@ -102,7 +88,7 @@ export function ModelNodeInspector({
     <NodeInspectorDialog
       open
       onOpenChange={(open) => {
-        if (!open) requestClose()
+        if (!open) onClose()
       }}
       accent={ACCENT}
       title={
@@ -112,7 +98,8 @@ export function ModelNodeInspector({
         </>
       }
       onDelete={() => onDelete(node.id)}
-      onClose={requestClose}
+      onClose={onClose}
+      missingFields={missingFields}
     >
       <div className="rounded-lg border px-3 py-2">
         <p className="text-xs text-muted-foreground">
@@ -268,24 +255,6 @@ export function ModelNodeInspector({
         onOpenChange={setCredentialDialogOpen}
         defaultProvider={(provider as LLMProvider | undefined) ?? null}
       />
-
-      <Dialog open={pendingCloseWarning} onOpenChange={(open) => !open && setPendingCloseWarning(false)}>
-        <DialogContent showCloseButton={false} className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Required fields are empty</DialogTitle>
-            <DialogDescription>
-              {missingFields.join(' and ')} {missingFields.length === 1 ? 'is' : 'are'} required for this connector to run. You can close and fill{' '}
-              {missingFields.length === 1 ? 'it' : 'them'} in later, but the node will stay flagged until you do.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setPendingCloseWarning(false)}>
-              Go back
-            </Button>
-            <Button onClick={onClose}>Close anyway</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </NodeInspectorDialog>
   )
 }

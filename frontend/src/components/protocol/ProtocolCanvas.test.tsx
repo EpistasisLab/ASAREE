@@ -365,12 +365,14 @@ describe('ProtocolCanvas connector adds', () => {
     expect(memory.getByText(/Up to four paragraphs/)).toBeInTheDocument()
     expect(memory.getByText('Shared memory · Writer, Reviewer, Editor')).toBeInTheDocument()
     expect(memory.queryByText(/recent turns|Reason \+ Act settings/i)).not.toBeInTheDocument()
-    await user.click(memory.getByRole('button', { name: 'Close' }))
+    await user.click(memory.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
     fireEvent.doubleClick(screen.getByTestId('rf__node-writer-pattern'))
     const pattern = within(await screen.findByRole('dialog', { name: 'Writer pattern' }))
     expect(pattern.queryByText(/advanced|recent turns/i)).not.toBeInTheDocument()
     fireEvent.change(pattern.getByRole('spinbutton', { name: 'Max iterations' }), { target: { value: '25' } })
+    await user.click(pattern.getByRole('button', { name: 'Save' }))
     await waitFor(() => {
       const persisted = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))
       expect(persisted?.nodes.find((node) => node.id === 'writer-pattern')?.data.config).toMatchObject({

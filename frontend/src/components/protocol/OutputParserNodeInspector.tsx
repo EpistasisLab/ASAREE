@@ -19,6 +19,7 @@ export function OutputParserNodeInspector({
   experimentId,
   factorNodeLabel,
   onChange,
+  onBindFactor,
   onDelete,
   onClose,
 }: {
@@ -29,6 +30,9 @@ export function OutputParserNodeInspector({
   // the header title.
   factorNodeLabel: string
   onChange: (nodeId: string, data: OutputParserNodeData) => void
+  // The factor is already saved by the time it binds, so this goes straight to
+  // the canvas instead of into the inspector's draft.
+  onBindFactor: (nodeId: string, fieldPath: string, factorName: string) => void
   onDelete: (nodeId: string) => void
   onClose: () => void
 }) {
@@ -42,7 +46,7 @@ export function OutputParserNodeInspector({
   }
 
   function bindFactor(fieldPath: string, factorName: string) {
-    onChange(node!.id, { ...data, factor_bindings: { ...bindings, [fieldPath]: factorName } })
+    onBindFactor(node!.id, fieldPath, factorName)
   }
 
   function unbindFactor(fieldPath: string) {

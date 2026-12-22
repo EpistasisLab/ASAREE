@@ -102,27 +102,140 @@ export function factorsLosingLevels(before: DesignFactor[], after: DesignFactor[
 }
 
 // Everything needed to put a deletion back: the nodes and edges as they were,
-// the factors it removed (with their place in the design), and the factors it
-// rewrote, both before and as rewritten -- a rewritten factor the user has
-// since changed is theirs, not the deletion's.
+// the factors it removed (with their place in the design), and the nodes and
+// factors it rewrote, both before and as rewritten -- one the user has since
+// changed again is theirs, not the deletion's, and stays as it is.
 export interface DeletionRecord {
   nodes: Node[]
   edges: Edge[]
+  rewrittenNodes: { before: Node; after: Node }[]
   removedFactors: { factor: DesignFactor; index: number }[]
   rewrittenFactors: { before: DesignFactor; after: DesignFactor }[]
 }
 
-export function deletionRecord(nodes: Node[], edges: Edge[], removedIds: ReadonlySet<string>, declaredBefore: DesignFactor[], declaredAfter: DesignFactor[]): DeletionRecord {
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+export function deletionRecord(
+  graph: { nodes: Node[]; edges: Edge[] },
+  nodesAfter: Node[],
+  removedIds: ReadonlySet<string>,
+  declaredBefore: DesignFactor[],
+  declaredAfter: DesignFactor[],
+): DeletionRecord {
   const afterByName = new Map(declaredAfter.map((factor) => [factor.name, factor]))
+  const nodeAfter = new Map(nodesAfter.map((node) => [node.id, node]))
   return {
-    nodes: nodes.filter((node) => removedIds.has(node.id)),
-    edges: edges.filter((edge) => removedIds.has(edge.source) || removedIds.has(edge.target)),
+    nodes: graph.nodes.filter((node) => removedIds.has(node.id)).map((node) => ({ ...node, selected: undefined })),
+    edges: graph.edges.filter((edge) => removedIds.has(edge.source) || removedIds.has(edge.target)),
+    rewrittenNodes: graph.nodes.flatMap((before) => {
+      const after = nodeAfter.get(before.id)
+      return after && !same(after.data, before.data) ? [{ before, after }] : []
+    }),
     removedFactors: declaredBefore.flatMap((factor, index) => (afterByName.has(factor.name) ? [] : [{ factor, index }])),
     rewrittenFactors: declaredBefore.flatMap((before) => {
       const after = afterByName.get(before.name)
-      return after && JSON.stringify(after) !== JSON.stringify(before) ? [{ before, after }] : []
+      return after && !same(after, before) ? [{ before, after }] : []
     }),
   }
+}
+
+// A removed factor whose name has been taken since. The restored node can bind
+// to the new factor only if that one varies the same kind of thing and isn't
+// already a selection another node owns.
+export interface FactorClash {
+  name: string
+  canUseNew: boolean
+}
+
+export type FactorClashChoice = { action: 'use-new' } | { action: 'rename'; name: string }
+
+const OWNED_SELECTION = /_(selection|toggle)$/
+
+export function factorClashes(record: DeletionRecord, declared: DesignFactor[], nodes: Node[]): FactorClash[] {
+  return record.removedFactors.flatMap(({ factor }) => {
+    const current = declared.find((candidate) => candidate.name === factor.name)
+    if (!current) return []
+    const owned = OWNED_SELECTION.test(current.level_type ?? '') && nodes.some((node) => Object.values(bindingsOf(node)).includes(current.name))
+    return [{ name: factor.name, canUseNew: current.level_type === factor.level_type && !owned }]
+  })
+}
+
+function unusedName(base: string, declared: DesignFactor[]): string {
+  const taken = new Set(declared.map((factor) => factor.name))
+  if (!taken.has(base)) return base
+  let n = 2
+  while (taken.has(`${base} ${n}`)) n += 1
+  return `${base} ${n}`
+}
+
+// The factor list with a deletion put back: removed factors return to their
+// place (or under the name the user chose, when theirs was taken), and factors
+// the deletion rewrote go back to how they were unless changed since.
+// `renames` maps a restored factor's old name to the one it returns under.
+export function restoredFactors(declared: DesignFactor[], record: DeletionRecord, choices: ReadonlyMap<string, FactorClashChoice>) {
+  let factors = declared.map((factor) => {
+    const rewrite = record.rewrittenFactors.find(({ after }) => after.name === factor.name)
+    return rewrite && same(rewrite.after, factor) ? rewrite.before : factor
+  })
+  const renames = new Map<string, string>()
+  for (const { factor, index } of record.removedFactors) {
+    let name = factor.name
+    if (factors.some((candidate) => candidate.name === name)) {
+      const choice = choices.get(name)
+      if (choice?.action === 'use-new') continue
+      name = unusedName(choice?.action === 'rename' && choice.name.trim() ? choice.name.trim() : `${factor.name} (restored)`, factors)
+      renames.set(factor.name, name)
+    }
+    factors = factors.toSpliced(Math.min(index, factors.length), 0, { ...factor, name })
+  }
+  return { factors, renames }
+}
+
+// The canvas half of putting a deletion back. Edges return only where both
+// ends exist and the connection is still valid; nodes the deletion rewrote go
+// back unless changed since. Restored bindings follow renamed factors, and
+// drop any factor `declared()` no longer has (null: no experiment, keep all).
+export function restoredGraph(
+  record: DeletionRecord,
+  current: { nodes: Node[]; edges: Edge[] },
+  isValid: (edge: Edge, nodes: Node[], edges: Edge[]) => boolean,
+) {
+  const present = new Set(current.nodes.map((node) => node.id))
+  const nodesBack = record.nodes.filter((node) => !present.has(node.id))
+  const allNodes = [...current.nodes, ...nodesBack]
+  const edgesBack: Edge[] = []
+  for (const edge of record.edges) {
+    if (current.edges.some((candidate) => candidate.id === edge.id)) continue
+    if (isValid(edge, allNodes, [...current.edges, ...edgesBack])) edgesBack.push(edge)
+  }
+  const skippedEdges = record.edges.length - edgesBack.length
+
+  const update = (renames: ReadonlyMap<string, string>, declared: () => ReadonlySet<string> | null): { nodes: NodesUpdate; edges: EdgesUpdate } => ({
+    nodes: (nodes) => {
+      const names = declared()
+      const rebind = (node: Node) => {
+        const bindings = Object.entries(bindingsOf(node))
+        if (!bindings.length) return node
+        const next = bindings
+          .map(([path, name]) => [path, renames.get(name) ?? name] as const)
+          .filter(([, name]) => !names || names.has(name))
+        return same(next, bindings) ? node : { ...node, data: { ...node.data, factor_bindings: Object.fromEntries(next) } }
+      }
+      const ids = new Set(nodes.map((node) => node.id))
+      return [
+        ...nodes.map((node) => {
+          const rewrite = record.rewrittenNodes.find(({ after }) => after.id === node.id)
+          return rewrite && same(rewrite.after.data, node.data) ? { ...node, data: rewrite.before.data } : node
+        }),
+        ...nodesBack.filter((node) => !ids.has(node.id)).map(rebind),
+      ]
+    },
+    edges: (edges) => {
+      const ids = new Set(edges.map((edge) => edge.id))
+      return [...edges, ...edgesBack.filter((edge) => !ids.has(edge.id))]
+    },
+  })
+  return { skippedEdges, update }
 }
 
 // Names for the datasets a canvas runs against, from its Dataset nodes and

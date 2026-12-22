@@ -102,7 +102,7 @@ export function DeleteNodeConfirmDialog({ nodes, related, factorsFor, notesFor, 
           <DialogTitle>{isSingle ? 'Delete this node?' : `Delete ${nodes.length} nodes?`}</DialogTitle>
           <DialogDescription>
             {isSingle ? `"${nodeLabel(nodes[0])}"` : `These ${nodes.length} nodes`} and their connections will be removed from the
-            canvas. This can't be undone.
+            canvas. You can undo this for 30 seconds.
           </DialogDescription>
         </DialogHeader>
         <div className="max-h-[50vh] space-y-4 overflow-y-auto">

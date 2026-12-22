@@ -4,11 +4,14 @@ import type { DesignFactor } from '@/types/experiments'
 import {
   datasetNamesById,
   deletionRecord,
+  factorClashes,
   factorsAfterDeletion,
   factorsLosingLevels,
   graphWithoutNodes,
   orphanedFactorNames,
   relatedNodes,
+  restoredFactors,
+  restoredGraph,
 } from './nodeDeletion'
 
 const node = (id: string, type: string, data: Record<string, unknown> = {}): Node =>
@@ -81,15 +84,65 @@ describe('deleting from a tool-selection agent', () => {
     expect(factorsLosingLevels([other, tools], after)).toEqual([{ name: 'Tools', lost: 1 }])
   })
 
+  const deleteAndRecord = (ids: string[], factorNames: string[], before: DesignFactor[]) => {
+    const removed = new Set(ids)
+    const update = graphWithoutNodes(removed, factorNames, edges)
+    const nodesAfter = update.nodes(nodes)
+    const edgesAfter = update.edges(edges)
+    const after = factorsAfterDeletion(before, factorNames, nodesAfter, edgesAfter)
+    return { nodesAfter, edgesAfter, after, record: deletionRecord({ nodes, edges }, nodesAfter, removed, before, after) }
+  }
+  const valid = () => true
+
   it('records what the deletion removed and rewrote', () => {
-    const before = [other, tools]
-    const update = graphWithoutNodes(new Set(['agent', 'a']), ['Other'], edges)
-    const after = factorsAfterDeletion(before, ['Other'], update.nodes(nodes), update.edges(edges))
-    const record = deletionRecord(nodes, edges, new Set(['agent', 'a']), before, after)
-    expect(record.nodes.map((n) => n.id)).toEqual(['agent', 'a'])
+    const { record } = deleteAndRecord(['agent'], ['Tools', 'Other'], [other, tools])
+    expect(record.nodes.map((n) => n.id)).toEqual(['agent'])
     expect(record.edges.map((e) => e.id)).toEqual(['a-agent', 'b-agent'])
-    expect(record.removedFactors).toEqual([{ factor: other, index: 0 }])
-    expect(record.rewrittenFactors).toEqual([])
+    expect(record.removedFactors).toEqual([{ factor: other, index: 0 }, { factor: tools, index: 1 }])
+    expect(record.rewrittenNodes.map(({ before, after }) => [before.id, (after.data.config as { enabled: boolean }).enabled])).toEqual([['b', true]])
+  })
+
+  it('puts a deletion back exactly when nothing changed since', () => {
+    const { nodesAfter, edgesAfter, after, record } = deleteAndRecord(['agent'], ['Tools', 'Other'], [other, tools])
+    const { factors, renames } = restoredFactors(after, record, new Map())
+    expect(factors).toEqual([other, tools])
+    const { skippedEdges, update } = restoredGraph(record, { nodes: nodesAfter, edges: edgesAfter }, valid)
+    const names = new Set(factors.map((factor) => factor.name))
+    const change = update(renames, () => names)
+    expect(skippedEdges).toBe(0)
+    expect(change.nodes(nodesAfter).toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(nodes.toSorted((a, b) => a.id.localeCompare(b.id)))
+    expect(change.edges(edgesAfter)).toEqual(edges)
+  })
+
+  it('restores a selection factor’s dropped level and labels, unless the factor changed since', () => {
+    const { nodesAfter, edgesAfter, after, record } = deleteAndRecord(['b'], [], [tools])
+    expect(record.rewrittenFactors).toEqual([{ before: tools, after: after[0] }])
+    expect(restoredFactors(after, record, new Map()).factors).toEqual([tools])
+    const edited = [{ ...after[0], level_labels: ['Edited'] }]
+    expect(restoredFactors(edited, record, new Map()).factors).toEqual(edited)
+    const skipped = restoredGraph(record, { nodes: nodesAfter, edges: edgesAfter }, (edge) => edge.source !== 'b')
+    expect(skipped.skippedEdges).toBe(1)
+  })
+
+  it('lets a restored factor use a clashing new factor or come back renamed', () => {
+    const { nodesAfter, edgesAfter, after, record } = deleteAndRecord(['agent'], ['Tools'], [tools])
+    const replacement: DesignFactor = { ...tools, levels: [['a']] }
+    expect(factorClashes(record, [...after, replacement], nodesAfter)).toEqual([{ name: 'Tools', canUseNew: true }])
+    const owner = node('other-agent', 'agent', { factor_bindings: { tool_selection: 'Tools' } })
+    expect(factorClashes(record, [replacement], [...nodesAfter, owner])).toEqual([{ name: 'Tools', canUseNew: false }])
+
+    expect(restoredFactors([replacement], record, new Map([['Tools', { action: 'use-new' as const }]])).factors).toEqual([replacement])
+    const renamed = restoredFactors([replacement], record, new Map([['Tools', { action: 'rename' as const, name: 'Old tools' }]]))
+    expect(renamed.factors).toEqual([{ ...tools, name: 'Old tools' }, replacement])
+    const graph = restoredGraph(record, { nodes: nodesAfter, edges: edgesAfter }, valid)
+      .update(renamed.renames, () => new Set(['Old tools', 'Tools']))
+    expect(graph.nodes(nodesAfter).find((n) => n.id === 'agent')?.data.factor_bindings).toEqual({ tool_selection: 'Old tools' })
+  })
+
+  it('drops restored bindings to factors that no longer exist', () => {
+    const { nodesAfter, edgesAfter, record } = deleteAndRecord(['agent'], [], [tools])
+    const graph = restoredGraph(record, { nodes: nodesAfter, edges: edgesAfter }, valid).update(new Map(), () => new Set())
+    expect(graph.nodes(nodesAfter).find((n) => n.id === 'agent')?.data.factor_bindings).toEqual({})
   })
 })
 

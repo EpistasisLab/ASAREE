@@ -21,11 +21,11 @@ export interface FactorRemoval {
   detach: NodesUpdate
 }
 
-export interface NodesRemoval {
+export interface GraphChange {
   nodes: NodesUpdate
   edges: EdgesUpdate
-  // The whole factor list once the nodes are gone, from the list as it is on
-  // the server.
+  // The whole factor list after the change, from the list as it is on the
+  // server.
   factors: (declared: DesignFactor[]) => DesignFactor[]
 }
 
@@ -73,9 +73,9 @@ export function useFactorPersistence({ experimentId, locked, commitNodes }: {
     detach,
   ), [write])
 
-  // Deleting nodes, and the factors they take with them, in one save. Resolves
-  // with the factor list as it was and as it now is.
-  const removeNodes = useCallback(async ({ nodes, edges, factors }: NodesRemoval) => {
+  // Deleting nodes and the factors they take with them, or putting them back,
+  // in one save. Resolves with the factor list as it was and as it now is.
+  const commitGraph = useCallback(async ({ nodes, edges, factors }: GraphChange) => {
     const result = { before: [] as DesignFactor[], after: [] as DesignFactor[] }
     await write((declared) => {
       result.before = declared
@@ -85,5 +85,5 @@ export function useFactorPersistence({ experimentId, locked, commitNodes }: {
     return result
   }, [write])
 
-  return { saveFactor, removeFactor, removeNodes, savingRef }
+  return { saveFactor, removeFactor, commitGraph, savingRef }
 }

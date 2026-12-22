@@ -1005,6 +1005,65 @@ describe('ProtocolCanvas connector adds', () => {
       expect(stored().design_spec?.factors).toEqual([factor])
     })
 
+    const memoryGraph = (): ProtocolGraph => ({
+      nodes: [
+        { id: 'agent', type: 'agent', position: { x: 300, y: 0 }, data: defaultAgentNodeData('Writer') },
+        { id: 'memory', type: 'memory', position: { x: 0, y: 0 }, data: { ...defaultMemoryNodeData(), label: 'Notes', factor_bindings: { 'config.enabled': 'Memory on' } } },
+      ],
+      edges: [{ id: 'memory-agent', source: 'memory', target: 'agent', targetHandle: 'memory' }],
+    })
+    const memoryFactor = { name: 'Memory on', levels: [true, false], level_type: 'boolean' as const }
+    const persistedGraph = (client: QueryClient) => client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))!
+
+    it.each(['button', 'shortcut'] as const)('undoes a deletion and its factors from the toast (%s)', async (via) => {
+      const stored = storeExperiment(experimentWith([memoryFactor]))
+      const { client } = renderCanvas(memoryGraph(), 'experiment-1')
+      await screen.findByText('Notes')
+      clickDelete('memory')
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete this node?' })).getByRole('button', { name: 'Delete' }))
+      const toast = await screen.findByRole('status')
+      expect(toast).toHaveTextContent('Deleted “Notes” with 1 factor.')
+      expect(stored().design_spec?.factors).toEqual([])
+
+      if (via === 'button') fireEvent.click(within(toast).getByRole('button', { name: 'Undo' }))
+      else fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+
+      expect(await screen.findByText('Deletion undone.')).toBeInTheDocument()
+      expect(persistedGraph(client).nodes.find((node) => node.id === 'memory')?.data.factor_bindings).toEqual({ 'config.enabled': 'Memory on' })
+      expect(persistedGraph(client).edges.map((edge) => edge.id)).toEqual(['memory-agent'])
+      expect(stored().design_spec?.factors).toEqual([memoryFactor])
+      expect(protocolsApi.saveFactors).toHaveBeenCalledTimes(2)
+    })
+
+    it('asks what to do when a restored factor’s name was taken since', async () => {
+      const stored = storeExperiment(experimentWith([memoryFactor]))
+      const { client } = renderCanvas(memoryGraph(), 'experiment-1')
+      await screen.findByText('Notes')
+      clickDelete('memory')
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete this node?' })).getByRole('button', { name: 'Delete' }))
+      await screen.findByRole('status')
+      const replacement = { name: 'Memory on', levels: ['a', 'b'], level_type: 'string' as const }
+      await act(async () => {
+        await experimentsApi.update('experiment-1', { design_spec: { factors: [replacement], metrics: [] } })
+        await client.invalidateQueries({ queryKey: ['experiments', 'experiment-1'] })
+      })
+      await waitFor(() => expect(client.getQueryData<Experiment>(['experiments', 'experiment-1'])?.design_spec?.factors).toEqual([replacement]))
+
+      fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }))
+      const clash = within(await screen.findByRole('dialog', { name: 'Restore factors' }))
+      expect(clash.getByRole('radio', { name: /Use the new factor/ })).toBeDisabled()
+      const name = clash.getByRole('textbox', { name: 'New name for Memory on' })
+      fireEvent.change(name, { target: { value: 'Memory on' } })
+      expect(clash.getByRole('alert')).toHaveTextContent('A factor with this name already exists.')
+      fireEvent.change(name, { target: { value: 'Old memory' } })
+      fireEvent.click(clash.getByRole('button', { name: 'Restore' }))
+
+      expect(await screen.findByText('Deletion undone.')).toBeInTheDocument()
+      expect(screen.getByText('Factor “Memory on” was restored as “Old memory”.')).toBeInTheDocument()
+      expect(stored().design_spec?.factors).toEqual([{ ...memoryFactor, name: 'Old memory' }, replacement])
+      expect(persistedGraph(client).nodes.find((node) => node.id === 'memory')?.data.factor_bindings).toEqual({ 'config.enabled': 'Old memory' })
+    })
+
     it('takes an Agent’s pattern with it and offers only its unshared, non-Agent connectors', async () => {
       storeExperiment(experimentWith([]))
       const { client } = renderCanvas({

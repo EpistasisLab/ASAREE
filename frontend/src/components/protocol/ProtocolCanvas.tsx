@@ -134,7 +134,23 @@ import { CriticGateNodeInspector } from './CriticGateNodeInspector'
 import { ToolStepNodeInspector } from './ToolStepNodeInspector'
 import { DatasetNodeInspector } from './DatasetNodeInspector'
 import { DeleteNodeConfirmDialog, type NodeDeletionChoice } from './DeleteNodeConfirmDialog'
-import { datasetNamesById, factorsAfterDeletion, factorsLosingLevels, graphWithoutNodes, orphanedFactorNames, relatedNodes } from './nodeDeletion'
+import { CanvasToast } from './CanvasToast'
+import { FactorClashDialog } from './FactorClashDialog'
+import {
+  datasetNamesById,
+  deletionRecord,
+  factorClashes,
+  factorsAfterDeletion,
+  factorsLosingLevels,
+  graphWithoutNodes,
+  orphanedFactorNames,
+  relatedNodes,
+  restoredFactors,
+  restoredGraph,
+  type DeletionRecord,
+  type FactorClash,
+  type FactorClashChoice,
+} from './nodeDeletion'
 import { DEFAULT_ZOOM } from './constants'
 import { FactorEditorDialog } from './FactorEditorDialog'
 import {
@@ -266,6 +282,18 @@ function defaultDataFor(nodeType: string): ProtocolNode['data'] {
 // reference when the experiment has no factors -- a fresh [] every render
 // would re-run it forever.
 const EMPTY_FACTORS: DesignFactor[] = []
+
+// The deletion toast's message: what was asked for by name, then how much
+// went with it.
+function deletionMessage(requested: Node[], nodeCount: number, factorCount: number): string {
+  const label = (requested[0]?.data as { label?: string } | undefined)?.label
+  const named = requested.length === 1 ? `“${label || 'Untitled node'}”` : `${requested.length} nodes`
+  const extras = [
+    nodeCount > requested.length && `${nodeCount - requested.length} connected ${nodeCount - requested.length === 1 ? 'node' : 'nodes'}`,
+    factorCount > 0 && `${factorCount} ${factorCount === 1 ? 'factor' : 'factors'}`,
+  ].filter(Boolean)
+  return `Deleted ${named}${extras.length ? ` with ${extras.join(' and ')}` : ''}.`
+}
 
 function datasetIdsInGraph(nodes: Node[], factors: DesignFactor[] = EMPTY_FACTORS): string[] {
   const ids: string[] = []
@@ -426,7 +454,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('node'))
   const closeInspector = useCallback(() => setSelectedNodeId(null), [])
   const { commitNodes, commitNodeData } = useGraphPersistence({ protocolId, initialGraph, nodes, edges, setNodes, setEdges })
-  const { saveFactor, removeFactor, removeNodes, savingRef: factorSavingRef } = useFactorPersistence({ experimentId, locked: experimentLocked, commitNodes })
+  const { saveFactor, removeFactor, commitGraph, savingRef: factorSavingRef } = useFactorPersistence({ experimentId, locked: experimentLocked, commitNodes })
   const createFactor = useCallback((factor: DesignFactor, { nodeId, fieldPath }: { nodeId: string; fieldPath: string }) =>
     saveFactor({ factor, bind: withBinding(nodeId, fieldPath, factor.name) }), [saveFactor])
   const deleteFactor = useCallback((name: string) => removeFactor({ name, detach: withoutFactor(name, edges) }), [edges, removeFactor])
@@ -501,6 +529,14 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   } | null>(null)
   const [deletingNodes, setDeletingNodes] = useState(false)
   const [deleteError, setDeleteError] = useState<string>()
+  // The latest deletion, undoable from its toast until it closes. A newer
+  // deletion replaces it; leaving the canvas makes it final.
+  const [lastDeletion, setLastDeletion] = useState<{ id: number; record: DeletionRecord; message: string } | null>(null)
+  const [restoreNotice, setRestoreNotice] = useState<{ id: number; message: string; detail?: string } | null>(null)
+  const [restoring, setRestoring] = useState(false)
+  const [restoreError, setRestoreError] = useState<string>()
+  const [factorClashList, setFactorClashList] = useState<FactorClash[] | null>(null)
+  const toastSeqRef = useRef(0)
   // Dismissible error banner (own close button, no auto-hide) --
   // reset on every new Run click so a fresh attempt always gets a clean
   // slate even if the previous failure was never dismissed.
@@ -2147,18 +2183,25 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     const updateEdges = (current: Edge[]) => update.edges(current).filter((edge) => !alsoSelected.has(edge.id))
     setDeletingNodes(true)
     setDeleteError(undefined)
+    const nodesAfter = update.nodes(nodes)
     try {
+      let factorsBefore: DesignFactor[] = []
+      let factorsAfter: DesignFactor[] = []
       if (experimentId) {
-        const nodesAfter = update.nodes(nodes)
         const edgesAfter = updateEdges(edges)
-        await removeNodes({
+        ;({ before: factorsBefore, after: factorsAfter } = await commitGraph({
           nodes: update.nodes,
           edges: updateEdges,
           factors: (declared) => factorsAfterDeletion(declared, factorNames, nodesAfter, edgesAfter),
-        })
+        }))
       } else {
         await commitNodes(update.nodes, undefined, updateEdges)
       }
+      const record = deletionRecord({ nodes, edges }, nodesAfter, nodeIds, factorsBefore, factorsAfter)
+      record.edges.push(...pendingDelete.edges.filter((edge) => !record.edges.some((recorded) => recorded.id === edge.id)))
+      setLastDeletion({ id: ++toastSeqRef.current, record, message: deletionMessage(pendingDelete.nodes, nodeIds.size, record.removedFactors.length) })
+      setRestoreNotice(null)
+      setRestoreError(undefined)
       if (selectedNodeId && nodeIds.has(selectedNodeId)) setSelectedNodeId(null)
       setPendingDelete(null)
     } catch (error) {
@@ -2167,6 +2210,78 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       setDeletingNodes(false)
     }
   }
+
+  // Puts the latest deletion back into the canvas as it is now, in one save:
+  // its nodes, the connections that are still valid, the factors it removed,
+  // and the nodes and factors it rewrote (unless changed since).
+  async function undoDeletion(choices: ReadonlyMap<string, FactorClashChoice> = new Map()) {
+    if (!lastDeletion || restoring || experimentLocked) return
+    const { record } = lastDeletion
+    const graph = restoredGraph(record, { nodes, edges }, (edge, allNodes, allEdges) => isProtocolConnectionValid(edge, allNodes, allEdges, isSequential))
+    // Filled in from the factor list as the server has it, just before the
+    // graph is sent.
+    const renames = new Map<string, string>()
+    const declared: { names: Set<string> | null } = { names: null }
+    const change = graph.update(renames, () => declared.names)
+    setRestoring(true)
+    setRestoreError(undefined)
+    try {
+      if (experimentId) {
+        await commitGraph({
+          nodes: change.nodes,
+          edges: change.edges,
+          factors: (current) => {
+            const restored = restoredFactors(current, record, choices)
+            restored.renames.forEach((name, previous) => renames.set(previous, name))
+            declared.names = new Set(restored.factors.map((factor) => factor.name))
+            return restored.factors
+          },
+        })
+      } else {
+        await commitNodes(change.nodes, undefined, change.edges)
+      }
+      setLastDeletion(null)
+      setFactorClashList(null)
+      const skipped = graph.skippedEdges
+      const details = [
+        ...[...renames].map(([previous, name]) => `Factor “${displayFactorName(previous)}” was restored as “${displayFactorName(name)}”.`),
+        ...(skipped ? [`${skipped === 1 ? '1 connection' : `${skipped} connections`} couldn’t be restored: the canvas changed since.`] : []),
+      ]
+      setRestoreNotice({ id: ++toastSeqRef.current, message: 'Deletion undone.', detail: details.join(' ') || undefined })
+    } catch (error) {
+      setRestoreError(`Couldn’t undo. ${error instanceof Error ? error.message : 'Try again.'}`)
+    } finally {
+      setRestoring(false)
+    }
+  }
+
+  function requestUndoDeletion() {
+    if (!lastDeletion || restoring || factorClashList) return
+    const clashes = experimentId ? factorClashes(lastDeletion.record, factors, nodes) : []
+    if (clashes.length) setFactorClashList(clashes)
+    else void undoDeletion()
+  }
+  const requestUndoRef = useRef(requestUndoDeletion)
+  requestUndoRef.current = requestUndoDeletion
+  const dismissDeletionToast = useCallback(() => setLastDeletion(null), [])
+  const dismissRestoreNotice = useCallback(() => setRestoreNotice(null), [])
+
+  // Ctrl/Cmd+Z undoes the deletion while its toast is up -- not while typing
+  // or with a dialog open, where it belongs to that field or dialog.
+  const canUndoDeletion = !!lastDeletion
+  useEffect(() => {
+    if (!canUndoDeletion) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'z' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (target?.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+      event.preventDefault()
+      requestUndoRef.current()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [canUndoDeletion])
 
   return (
     <ProtocolCanvasActionsProvider value={canvasActions}>
@@ -2260,6 +2375,21 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
               </div>
             )
           })()}
+          {lastDeletion ? (
+            <CanvasToast
+              key={lastDeletion.id}
+              message={lastDeletion.message}
+              error={factorClashList ? undefined : restoreError}
+              durationMs={30_000}
+              actionLabel="Undo"
+              busyLabel="Undoing…"
+              onAction={requestUndoDeletion}
+              busy={restoring || !!factorClashList}
+              onDismiss={dismissDeletionToast}
+            />
+          ) : restoreNotice && (
+            <CanvasToast key={restoreNotice.id} message={restoreNotice.message} detail={restoreNotice.detail} durationMs={8_000} onDismiss={dismissRestoreNotice} />
+          )}
           <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
             {isRunning && (
               <Button
@@ -2570,6 +2700,19 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
             setDeleteError(undefined)
           }}
           onConfirm={(choice) => void confirmNodeDeletion(choice)}
+        />
+      )}
+      {factorClashList && (
+        <FactorClashDialog
+          clashes={factorClashList}
+          takenNames={factors.map((factor) => factor.name)}
+          busy={restoring}
+          error={restoreError}
+          onCancel={() => {
+            setFactorClashList(null)
+            setRestoreError(undefined)
+          }}
+          onConfirm={(choices) => void undoDeletion(choices)}
         />
       )}
       {pendingRunConfirm && (

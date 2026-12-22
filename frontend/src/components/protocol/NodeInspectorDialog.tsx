@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
 import { cardAccent, cn, HUD_ACCENT_RING_CLASSNAME } from '@/lib/utils'
 import { NodeInspectorResourceIssues } from './NodeResourceIssues'
+import { EditorSaveBar } from './EditorSaveBar'
 import { useNodeInspectorSession } from './nodeInspectorSession'
 import { UnsavedChangesDialog } from './UnsavedChangesDialog'
 
@@ -78,6 +79,8 @@ export function NodeInspectorDialog({
   onClose,
   bodyClassName,
   missingFields = [],
+  busy = false,
+  footer,
   children,
 }: {
   open: boolean
@@ -90,6 +93,9 @@ export function NodeInspectorDialog({
   // Required fields still empty. They never block saving or closing -- a node
   // may be finished later -- but the user is told before leaving it that way.
   missingFields?: string[]
+  // For a caller that runs its own save instead of a node session.
+  busy?: boolean
+  footer?: ReactNode
   children: ReactNode
 }) {
   const session = useNodeInspectorSession()
@@ -109,7 +115,7 @@ export function NodeInspectorDialog({
     window.localStorage.setItem(OPACITY_STORAGE_KEY, String(value))
   }
 
-  const saving = session?.saving ?? false
+  const saving = session?.saving ?? busy
   const leaving = session?.leaving ?? false
   const incomplete = missingFields.length > 0
 
@@ -175,15 +181,10 @@ export function NodeInspectorDialog({
           </div>
         </div>
         <div inert={saving} className={cn('min-h-0 flex-1 space-y-4 overflow-y-auto p-4', bodyClassName)}><NodeInspectorResourceIssues />{children}</div>
+        {footer}
         {/* Nothing to save or cancel until something changes. */}
         {session && (session.dirty || saving) && (
-          <div className="flex shrink-0 items-center justify-end gap-2 border-t px-4 py-3">
-            {session.error
-              ? <p role="alert" className="mr-auto text-sm text-destructive">{session.error}</p>
-              : <p role="status" className="mr-auto text-xs text-muted-foreground">{saving ? '' : 'Unsaved changes'}</p>}
-            <Button variant="outline" disabled={saving} onClick={discardAndClose}>Cancel</Button>
-            <Button disabled={saving} onClick={requestSave}>{saving ? 'Saving…' : 'Save'}</Button>
-          </div>
+          <EditorSaveBar saving={saving} error={session.error} onCancel={discardAndClose} onSave={requestSave} />
         )}
         <UnsavedChangesDialog
           open={prompt === 'discard' || (leaving && prompt === null)}

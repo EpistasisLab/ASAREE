@@ -26,6 +26,7 @@ import type {
   MeasurementPlanValidationReport,
   Replicate,
   CellSummary,
+  DesignFactor,
   Trial,
 } from '@/types/experiments'
 import type { LLMConnectionCheck, LLMProvider, LLMSetting, LLMSettingModelsResponse, ModelCapabilities, ModelMetadata, ResolvedSampling } from '@/types/llmSettings'
@@ -412,6 +413,10 @@ export const protocolsApi = {
     request<Protocol[]>(experimentId ? `/protocols?experiment_id=${experimentId}` : '/protocols'),
   update: (id: string, data: { name?: string; description?: string | null; graph?: ProtocolGraph }) =>
     request<Protocol>(`/protocols/${id}`, { method: 'PATCH', body: data }),
+  // The linked experiment's whole factor list and the graph with its bindings,
+  // in one transaction: both are saved, or neither is.
+  saveFactors: (id: string, data: { factors: DesignFactor[]; graph: ProtocolGraph }) =>
+    request<{ protocol: Protocol; experiment: Experiment }>(`/protocols/${id}/factors`, { method: 'PUT', body: data }),
   publish: (id: string, annotations?: { name?: string | null; note?: string | null }) => request<Protocol>(`/protocols/${id}/publish`, { method: 'POST', body: annotations }),
   remove: (id: string) => request<void>(`/protocols/${id}`, { method: 'DELETE' }),
   // 422 if the graph is empty or has a cycle -- returns immediately with

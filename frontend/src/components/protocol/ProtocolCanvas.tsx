@@ -128,7 +128,7 @@ import { NodeInspectorSessionProvider, useNodeInspectorDraft } from './nodeInspe
 import { AUTOSAVE_DELAY_MS, useGraphPersistence } from './useGraphPersistence'
 import { useFactorPersistence, type FactorSave } from './useFactorPersistence'
 import { keepActive, keepEnabled, withBaseline, withBinding, withoutBinding, withoutFactor, withSharedFactor, type NodesUpdate } from './factorNodeUpdates'
-import { agentTracedLabel, factorBoundField, factorCreationFields, factorEditorField, revealsHiddenMcpServers, toolFactorServerId, type UnboundField } from './bindableFields'
+import { agentTracedLabel, factorBoundField, SWITCH_FACTOR_NODE_TYPES, factorCreationFields, factorEditorField, revealsHiddenMcpServers, toolFactorServerId, type UnboundField } from './bindableFields'
 import { CanvasControls } from './CanvasControls'
 import { CriticGateNodeInspector } from './CriticGateNodeInspector'
 import { ToolStepNodeInspector } from './ToolStepNodeInspector'
@@ -157,6 +157,7 @@ import {
 } from './mcpServerCatalog'
 import { McpToolNodeInspector } from './McpToolNodeInspector'
 import { MemoryNodeInspector } from './MemoryNodeInspector'
+import { OnOffFactorDialog } from './OnOffFactorDialog'
 import { OutputParserNodeInspector } from './OutputParserNodeInspector'
 import { PersonaNodeInspector } from './PersonaNodeInspector'
 import {
@@ -474,6 +475,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   const [memoryFactorNodeId, setMemoryFactorNodeId] = useState<string | null>(null)
   const [datasetFactorNodeId, setDatasetFactorNodeId] = useState<string | null>(null)
   const [personaFactorNodeId, setPersonaFactorNodeId] = useState<string | null>(null)
+  const [switchFactorNodeId, setSwitchFactorNodeId] = useState<string | null>(null)
   const [connectorFactorChoice, setConnectorFactorChoice] = useState<UnboundField['connectorFactor']>()
   const [addPanelOpen, setAddPanelOpen] = useState(false)
   // The second level of the add-node panel: AddNodePanel's "MCP Servers"
@@ -1343,17 +1345,18 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     },
     [nodes],
   )
-  // The Critic Gate's hover-toolbar "Make experimental factor" icon -- a
-  // no-op without a linked experiment,
-  // since there's nothing to attach a factor to (matches FactorBindableField's
-  // own disabled state for the same case).
+  // The generic per-node "Make experimental factor" picker. A node whose only
+  // factor is its on/off switch goes straight to that factor's dialog.
   const requestMakeFactor = useCallback(
     (nodeId: string) => {
       if (!experimentId || experimentLocked) return
       setAddPanelOpen(false)
-      setFactorPickerNodeId(nodeId)
+      if (SWITCH_FACTOR_NODE_TYPES.has(nodes.find((node) => node.id === nodeId)?.type ?? '')) {
+        setSelectedNodeId(null)
+        setSwitchFactorNodeId(nodeId)
+      } else setFactorPickerNodeId(nodeId)
     },
-    [experimentId, experimentLocked],
+    [experimentId, experimentLocked, nodes],
   )
   const openConnectorFactor = useCallback((field: UnboundField) => {
     if (!experimentId || experimentLocked || !field.connectorFactor) return
@@ -1362,7 +1365,8 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     setEditingFactorName(null)
     setFactorPickerNodeId(null)
     setConnectorFactorChoice(field.connectorFactor)
-    if (field.connectorFactor.kind === 'agent') { setAgentFactorFieldPath(field.fieldPath); setAgentFactorNodeId(field.nodeId) }
+    if (field.connectorFactor.kind === 'switch') setSwitchFactorNodeId(field.connectorFactor.nodeId)
+    else if (field.connectorFactor.kind === 'agent') { setAgentFactorFieldPath(field.fieldPath); setAgentFactorNodeId(field.nodeId) }
     else if (field.connectorFactor.kind === 'sub_agent') setSubAgentFactorNodeId(field.connectorFactor.nodeId)
     else if (field.connectorFactor.kind === 'tool') setToolFactorNodeId(field.connectorFactor.nodeId)
     else if (field.connectorFactor.kind === 'script') setScriptFactorNodeId(field.connectorFactor.nodeId)
@@ -2078,6 +2082,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   // data.label for that purpose specifically; the header title itself still
   // shows the node's own plain label, unaffected.
   const factorNodeLabel = selectedNode ? agentTracedLabel(selectedNode, edges, nodes) : ''
+  const switchFactorNode = nodes.find((node) => node.id === switchFactorNodeId && SWITCH_FACTOR_NODE_TYPES.has(node.type ?? ''))
   const memoryFactorNode = nodes.find((node) => node.id === memoryFactorNodeId && node.type === 'memory')
   const memoryRecipientLabels = (memoryId: string) => {
     const recipients = new Set(edges.filter((edge) => edge.source === memoryId && edge.targetHandle === 'memory').map((edge) => edge.target))
@@ -2398,10 +2403,8 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         ) : selectedNode?.type === 'critic_gate' ? (
           <CriticGateNodeInspector
             node={{ id: selectedNode.id, type: 'critic_gate', position: selectedNode.position, data: selectedNode.data as CriticGateNodeData }}
-            experimentId={experimentId}
             nodeRun={latestNodeRuns?.[selectedNode.id]}
             onChange={inspector.change}
-            onCreateFactor={createFactor}
             onDelete={requestDeleteNode}
             onClose={closeInspector}
           />
@@ -2435,10 +2438,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
         ) : selectedNode?.type === 'output_parser' ? (
           <OutputParserNodeInspector
             node={{ id: selectedNode.id, type: 'output_parser', position: selectedNode.position, data: selectedNode.data as OutputParserNodeData }}
-            experimentId={experimentId}
-            factorNodeLabel={factorNodeLabel}
             onChange={inspector.change}
-            onCreateFactor={createFactor}
             onDelete={requestDeleteNode}
             onClose={closeInspector}
           />
@@ -2854,6 +2854,28 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
           })
         }}
         onRemove={(name) => removeConnectorFactor(personaFactorNodeId, name, 'config.enabled')}
+      />}
+      {switchFactorNode && <OnOffFactorDialog
+        key={switchFactorNode.id}
+        title={switchFactorNode.type === 'critic_gate' ? 'Critic Gate factor' : 'Output Parser factor'}
+        optionLabel={switchFactorNode.type === 'critic_gate' ? 'This critic gate on/off' : 'This output parser on/off'}
+        description={switchFactorNode.type === 'critic_gate'
+          ? 'Off: the upstream agent’s output passes straight through, with no review and no revisions.'
+          : 'Off: the agent answers in prose, and no values are read back out of it.'}
+        nodeLabel={agentTracedLabel(switchFactorNode, edges, nodes)}
+        factors={factors}
+        current={factors.find((factor) => factor.name === (switchFactorNode.data.factor_bindings as Record<string, string> | undefined)?.['config.enabled'])}
+        onClose={() => setSwitchFactorNodeId(null)}
+        onSave={(factor, previousName) => saveFactor({
+          factor,
+          previousName,
+          bind: withBinding(switchFactorNode.id, 'config.enabled', factor.name, keepEnabled),
+        })}
+        onRemove={(name) => removeFactor({
+          name,
+          keepDeclared: isFactorUsedElsewhere(name, switchFactorNode.id, 'config.enabled'),
+          detach: withoutBinding(switchFactorNode.id, 'config.enabled'),
+        })}
       />}
       {editingFactor && (
         <FactorEditorDialog

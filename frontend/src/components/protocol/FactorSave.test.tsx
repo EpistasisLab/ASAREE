@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, experimentsApi, protocolsApi } from '@/api/client'
 import type { DesignFactor, Experiment } from '@/types/experiments'
-import { defaultAgentNodeData, defaultCriticGateNodeData, type Protocol, type ProtocolGraph, type ProtocolNode } from '@/types/protocols'
+import { defaultAgentNodeData, defaultCriticGateNodeData, defaultOutputParserNodeData, type Protocol, type ProtocolGraph, type ProtocolNode } from '@/types/protocols'
 import { ProtocolCanvas, type ProtocolCanvasHandle } from './ProtocolCanvas'
 
 vi.mock('./PythonCodeEditor', () => ({ PythonCodeEditor: () => null }))
@@ -26,8 +26,7 @@ const gate: ProtocolNode = { id: 'gate', type: 'critic_gate', position: { x: 0, 
 let design: DesignFactor[]
 let graph: ProtocolGraph
 let requests: string[]
-let failGraph: number
-let failDesign: (call: number) => boolean
+let failSave: number
 
 function renderCanvas(nodes: ProtocolNode[], factors: DesignFactor[] = []) {
   design = factors
@@ -64,9 +63,7 @@ async function openExisting() {
 describe('saving a factor', () => {
   beforeEach(() => {
     requests = []
-    failGraph = 0
-    failDesign = () => false
-    let designCalls = 0
+    failSave = 0
     vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     const experiment = () => ({
@@ -78,17 +75,21 @@ describe('saving a factor', () => {
     vi.spyOn(protocolsApi, 'get').mockImplementation(async () => protocol())
     vi.spyOn(experimentsApi, 'get').mockImplementation(async () => experiment())
     vi.spyOn(experimentsApi, 'update').mockImplementation(async (_id, patch) => {
-      if (!patch.design_spec) return experiment()
-      requests.push('design')
-      if (failDesign(++designCalls)) throw new ApiError(500, 'Design unavailable')
-      design = patch.design_spec.factors ?? []
+      if (patch.design_spec) requests.push('design only')
       return experiment()
     })
     vi.spyOn(protocolsApi, 'update').mockImplementation(async (_id, patch) => {
-      requests.push('graph')
-      if (failGraph-- > 0) throw new ApiError(500, 'Canvas unavailable')
+      requests.push('graph only')
       graph = patch.graph!
       return protocol()
+    })
+    // Like the server: one transaction, so both change or neither does.
+    vi.spyOn(protocolsApi, 'saveFactors').mockImplementation(async (_id, body) => {
+      requests.push('factors')
+      if (failSave-- > 0) throw new ApiError(500, 'Server unavailable')
+      design = body.factors
+      graph = body.graph
+      return { protocol: protocol(), experiment: experiment() }
     })
   })
   afterEach(() => {
@@ -97,53 +98,37 @@ describe('saving a factor', () => {
     vi.unstubAllGlobals()
   })
 
-  it('closes only after both the design and the binding are confirmed', async () => {
+  it('saves the declaration and the binding in one request, and closes once it is confirmed', async () => {
     let confirm = () => {}
-    vi.mocked(protocolsApi.update).mockImplementation((_id, patch) => new Promise((resolve) => {
-      confirm = () => { graph = patch.graph!; resolve({ experiment_id: null } as unknown as Protocol) }
+    vi.mocked(protocolsApi.saveFactors).mockImplementation((_id, body) => new Promise((resolve) => {
+      confirm = () => { design = body.factors; graph = body.graph; resolve({ protocol: { experiment_id: null } as unknown as Protocol, experiment: { id: 'experiment-1' } as Experiment }) }
     }))
     renderCanvas([agent()])
     toolbar('agent')
     click('Save factor')
-    await waitFor(() => expect(protocolsApi.update).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(protocolsApi.saveFactors).toHaveBeenCalledTimes(1))
     expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
-    expect(names()).toHaveLength(1)
+    const [, body] = vi.mocked(protocolsApi.saveFactors).mock.calls[0]
+    expect(body.factors.map((factor) => factor.name)).toHaveLength(1)
+    expect(body.graph.nodes[0].data.factor_bindings).toEqual({ active: body.factors[0].name })
     await act(async () => confirm())
     await dialogGone()
     expect(bindings()).toEqual({ active: names()[0] })
   })
 
-  it('puts the design back when the binding fails, and a retry succeeds', async () => {
-    failGraph = 1
-    renderCanvas([agent()])
+  it('changes nothing when the save fails, and a retry succeeds', async () => {
+    failSave = 1
+    renderCanvas([agent()], [other])
     toolbar('agent')
     click('Save factor')
-    expect(await screen.findByRole('alert')).toHaveTextContent('nothing was changed: Canvas unavailable')
-    expect(names()).toEqual([])
+    expect(await screen.findByRole('alert')).toHaveTextContent('Server unavailable')
+    expect(names()).toEqual(['Other'])
+    expect(bindings()).toEqual({})
     click('Save factor')
     await dialogGone()
-    expect(requests).toEqual(['design', 'graph', 'design', 'design', 'graph'])
-    expect(bindings()).toEqual({ active: names()[0] })
-  })
-
-  it.each([
-    ['a new factor', async () => { renderCanvas([agent()], [other]); toolbar('agent') }, 2],
-    ['a renamed factor', openExisting, 2],
-  ])('finishes %s on retry even when it could not be undone', async (_label, open, total) => {
-    await open()
-    failGraph = 1
-    failDesign = (call) => call === 2
-    fireEvent.change(factorName(), { target: { value: 'Renamed' } })
-    click('Save factor')
-    expect(await screen.findByRole('alert')).toHaveTextContent('not attached to the canvas yet')
-    expect(names()).toContain('Renamed')
-    // Even under another name: the half-saved one must not be left behind.
-    fireEvent.change(factorName(), { target: { value: 'Final' } })
-    click('Save factor')
-    await dialogGone()
-    expect(names()).toHaveLength(total)
-    expect(names()).toEqual(expect.arrayContaining(['Final', 'Other']))
-    expect(Object.values(bindings()!)).toEqual(['Final'])
+    expect(names()).toHaveLength(2)
+    expect(bindings()).toEqual({ active: names()[1] })
+    expect(requests).toEqual(['factors', 'factors'])
   })
 
   it('keeps a factor in place when it is renamed, and still refuses a taken name', async () => {
@@ -187,27 +172,58 @@ describe('saving a factor', () => {
   })
 
   it('removes the declaration and the binding together', async () => {
-    failGraph = 1
+    failSave = 1
     await openExisting()
     click('Remove factor')
-    expect(await screen.findByRole('alert')).toHaveTextContent('nothing was changed')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Server unavailable')
     expect(names()).toEqual(['Prompts', 'Other'])
+    expect(bindings()).toEqual({ 'config.prompt': 'Prompts' })
     click('Remove factor')
     await waitFor(() => expect(bindings()).toEqual({}))
     expect(names()).toEqual(['Other'])
   })
 
-  it('creates a factor from inside an inspector and confirms its binding', async () => {
-    failGraph = 1
-    renderCanvas([gate])
-    fireEvent.doubleClick(screen.getByTestId('rf__node-gate'))
-    click('Make experimental factor')
-    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
-    expect(await screen.findByText(/nothing was changed/)).toBeInTheDocument()
+  it.each([
+    ['critic_gate', gate, 'Critic Gate factor', 'This critic gate on/off'],
+    ['output_parser', { id: 'parser', type: 'output_parser', position: { x: 0, y: 200 }, data: defaultOutputParserNodeData('Parser') } as ProtocolNode, 'Output Parser factor', 'This output parser on/off'],
+  ] as const)('gives a %s on/off factor the same dialog as other nodes', async (_type, node, title, option) => {
+    renderCanvas([node])
+    toolbar(node.id)
+    expect(await screen.findByRole('dialog', { name: title })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: option })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Level 1 label')).toHaveValue('Disabled')
+    // A new factor can be saved as suggested.
+    click('Save factor')
+    await dialogGone()
+    expect(bindings(node.id)).toEqual({ 'config.enabled': names()[0] })
+    expect(requests).toEqual(['factors'])
+
+    // Opened again from the inspector: nothing to save until something changes.
+    fireEvent.doubleClick(screen.getByTestId(`rf__node-${node.id}`))
+    fireEvent.click(await screen.findByRole('button', { name: /^Factor:/ }))
+    expect(await screen.findByRole('dialog', { name: title })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save factor' })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Level 2 label'), { target: { value: 'On' } })
+    click('Save factor')
+    await dialogGone()
+    expect(design[0].level_labels).toEqual(['Disabled', 'On'])
+
+    toolbar(node.id)
+    click('Remove factor')
+    await dialogGone()
     expect(names()).toEqual([])
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(await screen.findByRole('button', { name: /^Factor:/ })).toBeInTheDocument()
-    expect(bindings('gate')).toEqual({ 'config.enabled': names()[0] })
+    expect(bindings(node.id)).toEqual({})
+  })
+
+  it('refuses a save that fails, leaving the switch unbound', async () => {
+    failSave = 1
+    renderCanvas([gate])
+    toolbar('gate')
+    click('Save factor')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Server unavailable')
+    expect(names()).toEqual([])
+    expect(bindings('gate') ?? {}).toEqual({})
+    expect(screen.getByRole('dialog', { name: 'Critic Gate factor' })).toBeInTheDocument()
   })
 
   it('creates and deletes a factor for the Design tab', async () => {
@@ -218,5 +234,6 @@ describe('saving a factor', () => {
     await act(() => canvas.current!.deleteFactor('Prompts'))
     expect(names()).toEqual([])
     expect(bindings()).toEqual({})
+    expect(requests).toEqual(['factors', 'factors'])
   })
 })

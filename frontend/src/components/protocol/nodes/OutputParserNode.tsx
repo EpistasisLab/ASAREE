@@ -3,6 +3,7 @@ import { useReactFlow, type NodeProps } from '@xyflow/react'
 import { Braces } from 'lucide-react'
 import type { OutputParserNodeData } from '@/types/protocols'
 import { boundFactorCount } from '../bindableFields'
+import { useProtocolCanvasActions } from '../ProtocolCanvasContext'
 import { CircleNode } from './CircleNode'
 
 // The field spec that turns an Agent's prose answer into a typed payload --
@@ -17,6 +18,7 @@ const ACCENT = nodeAccent('output_parser')
 
 export function OutputParserNode({ id, data, selected }: NodeProps & { data: OutputParserNodeData }) {
   const { updateNodeData } = useReactFlow()
+  const { requestMakeFactor, experimentLocked } = useProtocolCanvasActions()
   const enabled = data.config?.enabled ?? true
   // Same presence check as nodeConfigIssues.ts's own output_parser case, and
   // the same wording -- a contract with no named field appends nothing to the
@@ -35,6 +37,7 @@ export function OutputParserNode({ id, data, selected }: NodeProps & { data: Out
       handleId="output_parser"
       warning={named === 0 ? 'No fields declared' : undefined}
       factorCount={boundFactorCount(data)}
+      onMakeFactor={experimentLocked ? undefined : () => requestMakeFactor(id)}
       dimmed={!enabled}
       isActive={enabled}
       onToggleActive={() => updateNodeData(id, { config: { ...data.config, enabled: !enabled } })}

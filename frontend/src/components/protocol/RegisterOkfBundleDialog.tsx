@@ -112,7 +112,6 @@ export function RegisterOkfBundleDialog({
             ref={inputRef}
             type="file"
             multiple
-            accept=".md,.markdown,text/markdown"
             className="hidden"
             onChange={(event) => {
               setPicked((event.target.files?.length ?? 0) > 0)

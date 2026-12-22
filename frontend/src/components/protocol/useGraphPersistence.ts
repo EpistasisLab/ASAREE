@@ -19,12 +19,13 @@ export const AUTOSAVE_DELAY_MS = 800
 // - commitNodes / commitNodeData: an explicit Save. Resolves only once the server has
 //   confirmed, and the canvas shows the new data only then -- applying it
 //   earlier would let autosave quietly persist a Save the user saw fail.
-export function useGraphPersistence({ protocolId, initialGraph, nodes, edges, setNodes }: {
+export function useGraphPersistence({ protocolId, initialGraph, nodes, edges, setNodes, setEdges }: {
   protocolId: string
   initialGraph: ProtocolGraph
   nodes: Node[]
   edges: Edge[]
   setNodes: Dispatch<SetStateAction<Node[]>>
+  setEdges: Dispatch<SetStateAction<Edge[]>>
 }) {
   const queryClient = useQueryClient()
   const nodesRef = useRef(nodes)
@@ -119,15 +120,23 @@ export function useGraphPersistence({ protocolId, initialGraph, nodes, edges, se
   // session before the canvas unmounts. Best-effort, so never a reason to stay.
   useLeaveGuard({ isBlocking: () => false, beforeLeave: () => autosave().then(() => true) })
 
-  // `update` is applied to the nodes as they are when the request is sent, and
-  // again to whatever they are once it is confirmed.
-  const commitNodes = useCallback((update: (nodes: Node[]) => Node[], factors?: DesignFactor[]) => enqueue(async () => {
-    await send(toPersistedGraph(update(nodesRef.current), edgesRef.current), factors)
-    // The ref too: an autosave queued behind this one can start before React
-    // re-renders, and would send the pre-Save nodes back.
+  // `update` (and `updateEdges`) are applied to the graph as it is when the
+  // request is sent, and again to whatever it is once it is confirmed.
+  const commitNodes = useCallback((
+    update: (nodes: Node[]) => Node[],
+    factors?: DesignFactor[],
+    updateEdges?: (edges: Edge[]) => Edge[],
+  ) => enqueue(async () => {
+    await send(toPersistedGraph(update(nodesRef.current), updateEdges ? updateEdges(edgesRef.current) : edgesRef.current), factors)
+    // The refs too: an autosave queued behind this one can start before React
+    // re-renders, and would send the pre-Save graph back.
     nodesRef.current = update(nodesRef.current)
     setNodes(update)
-  }), [enqueue, send, setNodes])
+    if (updateEdges) {
+      edgesRef.current = updateEdges(edgesRef.current)
+      setEdges(updateEdges)
+    }
+  }), [enqueue, send, setEdges, setNodes])
 
   const commitNodeData = useCallback((nodeId: string, apply: (current: Node['data']) => Node['data']) => commitNodes((current) => {
     if (!current.some((node) => node.id === nodeId)) throw new Error('This node is no longer on the canvas.')

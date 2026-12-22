@@ -178,6 +178,14 @@ describe('ProtocolCanvas connector adds', () => {
       created_at: '',
       updated_at: '',
     }))
+    // Stands in for the server applying a factor save as its two writes, in
+    // one transaction, so the checks below can keep observing those writes.
+    vi.spyOn(protocolsApi, 'saveFactors').mockImplementation(async (id, { factors, graph }) => {
+      const fresh = await experimentsApi.get('experiment-1')
+      const experiment = await experimentsApi.update('experiment-1', { design_spec: { ...fresh.design_spec, factors } })
+      const protocol = await protocolsApi.update(id, { graph })
+      return { protocol, experiment: experiment ?? fresh }
+    })
   })
 
   it('adds a chosen persona through the filtered drawer and keeps its inspector read-only', async () => {

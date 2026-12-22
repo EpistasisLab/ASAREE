@@ -4,6 +4,7 @@ import type { Edge, Node } from '@xyflow/react'
 import { protocolsApi } from '@/api/client'
 import { useLeaveGuard } from '@/lib/leaveGuard'
 import { mergeProtocolSaveIntoCache, protocolForExperimentQueryKey, serializeProtocolGraph, toPersistedGraph } from '@/lib/protocolGraph'
+import type { DesignFactor } from '@/types/experiments'
 import type { Protocol, ProtocolGraph } from '@/types/protocols'
 
 export const AUTOSAVE_DELAY_MS = 800
@@ -57,11 +58,17 @@ export function useGraphPersistence({ protocolId, initialGraph, nodes, edges, se
     return result
   }, [])
 
-  const send = useCallback(async (graph: ProtocolGraph) => {
+  // With `factors`, the experiment's factor list is replaced in the same
+  // transaction as the graph.
+  const send = useCallback(async (graph: ProtocolGraph, factors?: DesignFactor[]) => {
     lastSavedGraphRef.current = serializeProtocolGraph(graph)
     let updated: Protocol
     try {
-      updated = await protocolsApi.update(protocolId, { graph })
+      if (factors) {
+        const saved = await protocolsApi.saveFactors(protocolId, { graph, factors })
+        updated = saved.protocol
+        queryClient.setQueryData(['experiments', saved.experiment.id], saved.experiment)
+      } else updated = await protocolsApi.update(protocolId, { graph })
     } catch (error) {
       // What the server holds is now unknown, so the next write must not be
       // skipped as a no-op even if the graph is edited back to this shape.
@@ -114,8 +121,8 @@ export function useGraphPersistence({ protocolId, initialGraph, nodes, edges, se
 
   // `update` is applied to the nodes as they are when the request is sent, and
   // again to whatever they are once it is confirmed.
-  const commitNodes = useCallback((update: (nodes: Node[]) => Node[]) => enqueue(async () => {
-    await send(toPersistedGraph(update(nodesRef.current), edgesRef.current))
+  const commitNodes = useCallback((update: (nodes: Node[]) => Node[], factors?: DesignFactor[]) => enqueue(async () => {
+    await send(toPersistedGraph(update(nodesRef.current), edgesRef.current), factors)
     // The ref too: an autosave queued behind this one can start before React
     // re-renders, and would send the pre-Save nodes back.
     nodesRef.current = update(nodesRef.current)

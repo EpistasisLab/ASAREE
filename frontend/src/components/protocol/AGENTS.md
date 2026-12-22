@@ -32,7 +32,7 @@ Before changing datasets, factors, revisions, execution/results, or measurements
   `useGraphPersistence.ts`, whose queue stops an older full-graph PATCH from landing last.
 - Factor dialogs and Manage metrics use `useExplicitSave()` for Save, Cancel, errors, and the unsaved-changes prompt.
   A factor is declared in the design and bound on canvas nodes: write both through
-  `useFactorPersistence.ts`, which confirms both and undoes the first if the second fails.
+  `useFactorPersistence.ts`, which sends them to `PUT /protocols/{id}/factors` in one transaction.
 - `useBackgroundSave()` is only for values the app derives itself, such as the built-in metrics
   the canvas can produce. Such a change is not a user edit and must not offer Save.
 - Anything leaving the page could lose registers with `useLeaveGuard()` (`lib/leaveGuard.ts`).

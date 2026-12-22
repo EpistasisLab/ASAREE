@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, experimentsApi, protocolsApi } from '@/api/client'
 import type { DesignFactor, Experiment } from '@/types/experiments'
-import { defaultAgentNodeData, defaultCriticGateNodeData, type Protocol, type ProtocolGraph, type ProtocolNode } from '@/types/protocols'
+import { defaultAgentNodeData, defaultCriticGateNodeData, defaultOutputParserNodeData, type Protocol, type ProtocolGraph, type ProtocolNode } from '@/types/protocols'
 import { ProtocolCanvas, type ProtocolCanvasHandle } from './ProtocolCanvas'
 
 vi.mock('./PythonCodeEditor', () => ({ PythonCodeEditor: () => null }))
@@ -183,17 +183,47 @@ describe('saving a factor', () => {
     expect(names()).toEqual(['Other'])
   })
 
-  it('creates a factor from inside an inspector and confirms its binding', async () => {
+  it.each([
+    ['critic_gate', gate, 'Critic Gate factor', 'This critic gate on/off'],
+    ['output_parser', { id: 'parser', type: 'output_parser', position: { x: 0, y: 200 }, data: defaultOutputParserNodeData('Parser') } as ProtocolNode, 'Output Parser factor', 'This output parser on/off'],
+  ] as const)('gives a %s on/off factor the same dialog as other nodes', async (_type, node, title, option) => {
+    renderCanvas([node])
+    toolbar(node.id)
+    expect(await screen.findByRole('dialog', { name: title })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: option })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByLabelText('Level 1 label')).toHaveValue('Disabled')
+    // A new factor can be saved as suggested.
+    click('Save factor')
+    await dialogGone()
+    expect(bindings(node.id)).toEqual({ 'config.enabled': names()[0] })
+    expect(requests).toEqual(['factors'])
+
+    // Opened again from the inspector: nothing to save until something changes.
+    fireEvent.doubleClick(screen.getByTestId(`rf__node-${node.id}`))
+    fireEvent.click(await screen.findByRole('button', { name: /^Factor:/ }))
+    expect(await screen.findByRole('dialog', { name: title })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save factor' })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Level 2 label'), { target: { value: 'On' } })
+    click('Save factor')
+    await dialogGone()
+    expect(design[0].level_labels).toEqual(['Disabled', 'On'])
+
+    toolbar(node.id)
+    click('Remove factor')
+    await dialogGone()
+    expect(names()).toEqual([])
+    expect(bindings(node.id)).toEqual({})
+  })
+
+  it('refuses a save that fails, leaving the switch unbound', async () => {
     failSave = 1
     renderCanvas([gate])
-    fireEvent.doubleClick(screen.getByTestId('rf__node-gate'))
-    click('Make experimental factor')
-    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
-    expect(await screen.findByText('Server unavailable')).toBeInTheDocument()
+    toolbar('gate')
+    click('Save factor')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Server unavailable')
     expect(names()).toEqual([])
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(await screen.findByRole('button', { name: /^Factor:/ })).toBeInTheDocument()
-    expect(bindings('gate')).toEqual({ 'config.enabled': names()[0] })
+    expect(bindings('gate') ?? {}).toEqual({})
+    expect(screen.getByRole('dialog', { name: 'Critic Gate factor' })).toBeInTheDocument()
   })
 
   it('creates and deletes a factor for the Design tab', async () => {

@@ -7,11 +7,10 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { defaultSystemPrompt } from './defaultSystemPrompt'
 import { EditableNodeTitle } from './EditableNodeTitle'
-import { FactorBindableField } from './FactorBindableField'
+import { BoundFactorLink, MakeFactorNote } from './InspectorFactorNotes'
 import { NodeInspectorDialog } from './NodeInspectorDialog'
 import { NodeRunOutputPanel } from './NodeRunOutputPanel'
 import { RESIZE_HANDLE_CLASSNAME, useResizablePane } from './useResizablePane'
-import type { DesignFactor } from '@/types/experiments'
 import type { CriticGateNodeConfig, CriticGateNodeData, NodeRunState, ProtocolNode } from '@/types/protocols'
 
 const ACCENT = nodeAccent('critic_gate')
@@ -28,20 +27,14 @@ const RESIZE_GUTTER_WIDTH = 16
 // it is shorter.
 export function CriticGateNodeInspector({
   node,
-  experimentId,
   nodeRun,
   onChange,
-  onCreateFactor,
   onDelete,
   onClose,
 }: {
   node: (ProtocolNode & { data: CriticGateNodeData }) | null
-  experimentId: string | null
   nodeRun?: NodeRunState
   onChange: (nodeId: string, data: CriticGateNodeData) => void
-  // Writes the factor and its binding itself, so it bypasses the inspector's
-  // draft. FactorBindableField makes sure there are no unsaved edits first.
-  onCreateFactor: (factor: DesignFactor, field: { nodeId: string; fieldPath: string }) => Promise<unknown>
   onDelete: (nodeId: string) => void
   onClose: () => void
 }) {
@@ -66,12 +59,6 @@ export function CriticGateNodeInspector({
     onChange(node!.id, { ...data, config: { ...config, ...patch } })
   }
 
-  function unbindFactor(fieldPath: string) {
-    const next = { ...bindings }
-    delete next[fieldPath]
-    onChange(node!.id, { ...data, factor_bindings: next })
-  }
-
   return (
     <NodeInspectorDialog
       open
@@ -90,31 +77,17 @@ export function CriticGateNodeInspector({
     >
       <div ref={columnsRef} className="flex h-full">
         <div className="min-w-0 flex-1 space-y-4 overflow-y-auto pr-4">
-          <FactorBindableField
-              experimentId={experimentId}
-              fieldPath="config.enabled"
-              defaultLabel="Critic enabled"
-              nodeLabel={data.label || 'Critic Gate'}
-              levelType="boolean"
-              boundFactorName={bindings['config.enabled']}
-              onCreate={(factor) => onCreateFactor(factor, { nodeId: node.id, fieldPath: 'config.enabled' })}
-              onUnbind={() => unbindFactor('config.enabled')}
-            >
-              {(trigger) => (
-                <div className="flex w-full items-center justify-between rounded-lg border px-3 py-2">
-                  <div>
-                    <Label htmlFor="gate-enabled" className="flex items-center gap-1.5">
-                      Enabled
-                      {trigger}
-                    </Label>
-                    <p className="text-xs text-muted-foreground">
-                      Off: the upstream agent's output passes straight through, no review, no revisions.
-                    </p>
-                  </div>
-                  <Switch id="gate-enabled" checked={config.enabled} onCheckedChange={(checked) => patchConfig({ enabled: checked })} />
-                </div>
-              )}
-            </FactorBindableField>
+          <MakeFactorNote nodeKind="Critic Gate" />
+          <div className="flex w-full items-center justify-between rounded-lg border px-3 py-2">
+            <div>
+              <Label htmlFor="gate-enabled">Enabled</Label>
+              <p className="text-xs text-muted-foreground">
+                Off: the upstream agent's output passes straight through, no review, no revisions.
+              </p>
+              <BoundFactorLink name={bindings['config.enabled']} />
+            </div>
+            <Switch id="gate-enabled" checked={config.enabled} onCheckedChange={(checked) => patchConfig({ enabled: checked })} />
+          </div>
 
             <div className="space-y-1.5">
               <Label htmlFor="gate-name">Name</Label>

@@ -20,12 +20,12 @@ export interface NodeDeletionChoice {
 function Section({ title, hint, action, children }: { title: string; hint?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="space-y-2">
-      <div className="flex items-start justify-between gap-2">
-        <div>
+      <div>
+        <div className="flex items-center gap-2">
           <h3 className="text-sm font-medium">{title}</h3>
-          {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+          {action}
         </div>
-        {action}
+        {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
       </div>
       <ul className="space-y-1.5">{children}</ul>
     </section>

@@ -233,3 +233,11 @@
     @apply font-sans;
     }
 }
+
+/* CanvasToast's countdown bar. It runs linearly and is paused with the
+   toast's timer, so its width always shows the time left. It is kept under
+   prefers-reduced-motion: the shrinking width is the information. */
+@keyframes canvas-toast-countdown {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}

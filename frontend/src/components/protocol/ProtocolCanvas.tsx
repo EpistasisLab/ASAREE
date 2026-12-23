@@ -285,6 +285,12 @@ const EMPTY_FACTORS: DesignFactor[] = []
 
 // The deletion toast's message: what was asked for by name, then how much
 // went with it.
+// Shown on the deletion toast's Undo button; the shortcut itself accepts
+// either modifier on every platform.
+const UNDO_SHORTCUT = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+  ? { label: '⌘Z', keys: 'Meta+Z' }
+  : { label: 'Ctrl+Z', keys: 'Control+Z' }
+
 function deletionMessage(requested: Node[], nodeCount: number, factorCount: number): string {
   const label = (requested[0]?.data as { label?: string } | undefined)?.label
   const named = requested.length === 1 ? `“${label || 'Untitled node'}”` : `${requested.length} nodes`
@@ -2382,6 +2388,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
               error={factorClashList ? undefined : restoreError}
               durationMs={30_000}
               actionLabel="Undo"
+              actionShortcut={UNDO_SHORTCUT}
               busyLabel="Undoing…"
               onAction={requestUndoDeletion}
               busy={restoring || !!factorClashList}

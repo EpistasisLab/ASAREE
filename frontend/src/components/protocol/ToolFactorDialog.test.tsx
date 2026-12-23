@@ -21,7 +21,8 @@ it('refreshes untouched levels after a refetch and preserves label pairing on sa
   const { rerender } = render(<ToolFactorDialog {...props} factors={[factor]} />)
   rerender(<ToolFactorDialog {...props} factors={[refreshed]} />)
   expect(screen.getByLabelText('Level 1 label')).toHaveValue('off')
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('button', { name: 'Save factor' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   expect(save).not.toHaveBeenCalled()
   fireEvent.change(screen.getByLabelText('Level 1 label'), { target: { value: 'disabled' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save factor' }))
@@ -34,7 +35,7 @@ it('keeps the dialog open after removal and permits choosing another factor type
   const { rerender } = render(<ToolFactorDialog toolNodeId="tool" graph={graph} factors={[{ name: 'Tool enabled', level_type: 'boolean', levels: [false, true] }]} onClose={close} onSave={vi.fn()} onRemove={remove} />)
   fireEvent.click(screen.getByRole('button', { name: 'Remove factor' }))
   await waitFor(() => expect(remove).toHaveBeenCalledWith('Tool enabled'))
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Remove factor' })).toBeEnabled())
   expect(close).not.toHaveBeenCalled()
   const updated = { ...graph, nodes: graph.nodes.map((node) => ({ ...node, data: { ...node.data, factor_bindings: {} } })) }
   rerender(<ToolFactorDialog toolNodeId="tool" graph={updated} factors={[]} onClose={close} onSave={vi.fn()} onRemove={remove} />)

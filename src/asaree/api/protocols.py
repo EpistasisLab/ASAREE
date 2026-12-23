@@ -20,8 +20,10 @@ from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from asaree.api.archived import reject_archived, require_runnable
+from asaree.api.experiments import ExperimentResponse, _experiment_response
 from asaree.deps import CurrentUser, DbSession
 from asaree.models.dataset import RegisteredDataset
+from asaree.models.experiment import ResearchExperiment
 from asaree.models.protocol_revision import ProtocolRevision
 from asaree.models.protocol_run import ProtocolRun
 from asaree.services.dataset_factors import test_dataset_factor_values
@@ -33,10 +35,11 @@ from asaree.services.experiment_measurements import (
 )
 from asaree.services.experiment_run_results import _node_labels
 from asaree.services.experiment_versions import publication_matches_experiment, version_design_spec
-from asaree.services.experiments import get_experiment
+from asaree.services.experiments import get_experiment, get_experiment_dataset_ids, update_experiment
 from asaree.services.factor_bindings import validate_factor_bindings
 from asaree.services.indexed_row_source import read_indexed_row_source
 from asaree.services.knowledge_factors import test_knowledge_factor_values
+from asaree.services.metrics import normalize_design_spec
 from asaree.services.persona_factors import test_persona_factor_values
 from asaree.services.protocol_execution import (
     ProtocolValidationError,
@@ -114,6 +117,20 @@ class ProtocolResponse(BaseModel):
     has_unpublished_changes: bool
     created_at: datetime
     updated_at: datetime
+
+
+class SaveFactorsRequest(BaseModel):
+    """A factor change as one unit: the experiment's complete factor list and
+    the canvas graph carrying its bindings. Both are full replacements;
+    the rest of the design is kept as stored."""
+
+    factors: list[dict[str, Any]]
+    graph: dict[str, Any]
+
+
+class SaveFactorsResponse(BaseModel):
+    protocol: ProtocolResponse
+    experiment: ExperimentResponse
 
 
 class ProtocolRunResponse(BaseModel):
@@ -498,6 +515,49 @@ async def update_protocol_endpoint(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     assert protocol is not None  # existence already checked above
     return await _protocol_response(db, protocol)
+
+
+@router.put("/{protocol_id}/factors", response_model=SaveFactorsResponse)
+async def save_factors_endpoint(
+    protocol_id: uuid.UUID, body: SaveFactorsRequest, user: CurrentUser, db: DbSession
+) -> SaveFactorsResponse:
+    """Save factor declarations and their canvas bindings in one transaction.
+
+    A factor is declared in the experiment's design and bound on canvas nodes.
+    Written as two requests, a failure between them left a factor declared but
+    unbound, or a binding naming a factor that no longer exists.
+    """
+    await _get_editable_protocol(db, protocol_id, user)
+    # Both rows locked, protocol first as update_protocol does, so concurrent
+    # factor saves apply one after the other rather than each merging into a
+    # design the other is about to replace.
+    protocol = await get_protocol(db, protocol_id, lock=True)
+    if protocol is None or protocol.experiment_id is None:
+        raise HTTPException(status_code=409, detail="This protocol has no linked experiment to declare factors in.")
+    experiment = (await db.execute(
+        select(ResearchExperiment).where(ResearchExperiment.id == protocol.experiment_id)
+        .with_for_update().execution_options(populate_existing=True)
+    )).scalar_one_or_none()
+    if experiment is None or experiment.owner_id != user.id:
+        raise HTTPException(status_code=404, detail="No such experiment")
+    if experiment.locked_at is not None:
+        raise HTTPException(
+            status_code=409, detail="Experiment is locked. Unlock it before changing the canvas or design."
+        )
+    try:
+        design_spec = normalize_design_spec(
+            {**(experiment.design_spec or {}), "factors": body.factors}, validate_metrics=True
+        )
+        protocol = await update_protocol(db, protocol_id, fields={"graph": body.graph})
+        experiment = await update_experiment(db, experiment.id, fields={"design_spec": design_spec})
+    except ValueError as exc:
+        # The request's transaction rolls back: neither write is kept.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    assert protocol is not None and experiment is not None  # both locked above
+    return SaveFactorsResponse(
+        protocol=await _protocol_response(db, protocol),
+        experiment=_experiment_response(experiment, await get_experiment_dataset_ids(db, experiment.id)),
+    )
 
 
 @router.post("/{protocol_id}/publish", response_model=ProtocolResponse)

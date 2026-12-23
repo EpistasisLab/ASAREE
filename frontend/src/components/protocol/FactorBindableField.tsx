@@ -1,7 +1,7 @@
 import { displayFactorName } from '@/lib/factorLabels'
 import { useCallback, useState, type ReactNode } from 'react'
 import { useEdges, useNodes } from '@xyflow/react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { Split, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -15,6 +15,7 @@ import { promptReferenceScope } from '@/lib/promptReferences'
 import type { ProtocolEdge, ProtocolNode } from '@/types/protocols'
 import { revealsHiddenMcpServers } from './bindableFields'
 import { FactorEditorDialog } from './FactorEditorDialog'
+import { useLeaveInspector } from './nodeInspectorSession'
 import { useProtocolCanvasActions } from './ProtocolCanvasContext'
 import {
   computeFactorName,
@@ -72,7 +73,7 @@ export function FactorBindableField({
   toolServerId,
   boundFactorName,
   creationInToolbar,
-  onBind,
+  onCreate,
   onUnbind,
   children,
 }: {
@@ -109,17 +110,18 @@ export function FactorBindableField({
   boundFactorName?: string
   // Keep bound badges in the inspector when creation lives in the node dialog.
   creationInToolbar?: boolean
-  onBind: (factorName: string) => void
+  // Resolves once the factor and its binding are both confirmed.
+  onCreate: (factor: DesignFactor) => Promise<unknown>
   onUnbind: () => void
   // Receives the trigger/badge element to place -- e.g.
   // `(trigger) => (<Label className="flex items-center gap-1.5">Model{trigger}</Label>)`.
   children: (trigger: ReactNode) => ReactNode
 }) {
   const { requestEditFactor } = useProtocolCanvasActions()
+  const leaveInspector = useLeaveInspector()
   const [open, setOpen] = useState(false)
   const [levels, setLevels] = useState<string[]>(() => seedLevels(currentValue))
   const [levelLabels, setLevelLabels] = useState<string[]>(() => defaultFactorLevelLabels(`${nodeLabel}:${defaultLabel}`, 2, levelType))
-  const queryClient = useQueryClient()
   // This component only ever renders inside a node inspector on the canvas,
   // so the graph is right there in context -- no prop-drilling needed.
   const nodes = useNodes()
@@ -145,25 +147,12 @@ export function FactorBindableField({
   const existingNames = experimentQuery.data?.design_spec?.factors?.map((f) => f.name) ?? []
   const factorName = computeFactorName(nodeLabel, defaultLabel, existingNames)
 
-  const saveMutation = useMutation({
-    mutationFn: async (next: DesignFactor) => {
-      const experiment = await experimentsApi.get(experimentId!)
-      const existingFactors = experiment.design_spec?.factors ?? []
-      const nextFactors: DesignFactor[] = [...existingFactors.filter((f) => f.name !== next.name), next]
-      await experimentsApi.update(experimentId!, { design_spec: { ...experiment.design_spec, factors: nextFactors } })
-      return next
-    },
-    onSuccess: (next) => {
-      onBind(next.name)
-      queryClient.invalidateQueries({ queryKey: ['experiments', experimentId] })
-      queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-    },
-  })
+  const saveMutation = useMutation({ mutationFn: onCreate })
 
   if (boundFactorName) {
     return children(
       <Badge variant="outline" className="gap-1">
-        <button type="button" onClick={() => requestEditFactor(boundFactorName)} className="cursor-pointer underline-offset-2 hover:underline">
+        <button type="button" onClick={() => leaveInspector(() => requestEditFactor(boundFactorName))} className="cursor-pointer underline-offset-2 hover:underline">
           Factor: {displayFactorName(boundFactorName)}
         </button>
         <button type="button" onClick={onUnbind} aria-label="Remove factor binding" className="cursor-pointer hover:text-destructive">
@@ -207,7 +196,7 @@ export function FactorBindableField({
           <TooltipProvider delay={200}>
             <Tooltip>
               <TooltipTrigger
-                render={<Button variant="default" size="xs" className={FACTOR_TRIGGER_CLASSNAME} aria-label="Make experimental factor" onClick={() => setOpen(true)} />}
+                render={<Button variant="default" size="xs" className={FACTOR_TRIGGER_CLASSNAME} aria-label="Make experimental factor" onClick={() => leaveInspector(() => setOpen(true))} />}
               >
                 <Split className="size-3.5" />
                 Make factor
@@ -217,6 +206,7 @@ export function FactorBindableField({
           </TooltipProvider>,
         )}
         <FactorEditorDialog
+          isNew
           open={open}
           onOpenChange={setOpen}
           toolServerId={toolServerId}
@@ -239,12 +229,17 @@ export function FactorBindableField({
     <Popover
       open={open}
       onOpenChange={(next) => {
-        setOpen(next)
-        if (next) {
+        if (!next) {
+          if (!saveMutation.isPending) setOpen(false)
+          return
+        }
+        saveMutation.reset()
+        leaveInspector(() => {
           const nextLevels = seedLevels(currentValue)
           setLevels(nextLevels)
           setLevelLabels(defaultFactorLevelLabels(factorName, nextLevels.length, levelType))
-        }
+          setOpen(true)
+        })
       }}
     >
       <TooltipProvider delay={200}>
@@ -356,8 +351,9 @@ export function FactorBindableField({
             saveMutation.mutate({ name: factorName, levels: parsedLevels, level_labels: labels, level_type: levelType })
           }}
         >
-          Save
+          {saveMutation.isPending ? 'Saving…' : 'Save'}
         </Button>
+        {saveMutation.error && <p role="alert" className="text-xs text-destructive">{saveMutation.error.message}</p>}
       </PopoverContent>
     </Popover>,
   )

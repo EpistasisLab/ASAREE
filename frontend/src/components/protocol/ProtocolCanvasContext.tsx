@@ -89,8 +89,8 @@ interface ProtocolCanvasActions {
   // ever called for a node with no upstream input (see AgentNode.tsx's own
   // canRunAlone computation); the backend re-validates this regardless.
   requestRunNode: (nodeId: string) => void
-  // Critic Gate's canvas-toolbar factor action. Other node fields bind
-  // directly through their inspector's FactorBindableField controls.
+  // The node toolbar's factor action for nodes without their own: the
+  // per-node picker, or OnOffFactorDialog for a Critic Gate or Output Parser.
   requestMakeFactor: (nodeId: string) => void
   requestEditFactor: (factorName: string) => void
   // Custom metric declarations live on the experiment rather than in canvas

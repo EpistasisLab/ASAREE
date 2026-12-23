@@ -1,6 +1,7 @@
 import { FactorNameInput } from './FactorNameInput'
 import { factorScopeLabel, factorRecipients } from '@/lib/sharedFactors'
 import { useState } from 'react'
+import { useExplicitSave } from './useExplicitSave'
 import { useDialogDraft } from './useDialogDraft'
 import { ArrowDown, ArrowUp, Split, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -47,13 +48,11 @@ export function ToolFactorDialog({ toolNodeId, graph, factors, initialMode, onCl
     return isIndividualToolMode(nextMode) ? factor : reconcileToolFactor(factor, graph, ownerId)
   }
   const initialDraft = !initialMode && initial && (initial.level_type ?? 'boolean') === mode ? initial : seed(mode, agentId)
-  const { draft, setDraft, reset: resetDraft } = useDialogDraft<DesignFactor>({
+  const { draft, setDraft, dirty, reset: resetDraft } = useDialogDraft<DesignFactor>({
     ...initialDraft,
     level_type: initialDraft.level_type ?? 'boolean',
     level_labels: initialDraft.level_labels ?? initialDraft.levels.map((level, index) => mode === 'boolean' ? level ? 'Enabled' : 'Disabled' : `Level ${index + 1}`),
   }, { sessionKey: mode })
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
   const ownerId = isIndividualToolMode(mode) ? toolNodeId : agentId
   const current = existingFor(ownerId, toolFactorPath(mode))
   const affected = isIndividualToolMode(mode) ? [tool] : connectedTools(graph, agentId)
@@ -65,7 +64,7 @@ export function ToolFactorDialog({ toolNodeId, graph, factors, initialMode, onCl
   function change(nextMode: Mode, nextAgentId = agentId) {
     setMode(nextMode)
     resetDraft(seed(nextMode, nextAgentId))
-    setError('')
+    editor.clearError()
   }
   function move(index: number, offset: number) {
     const levels = [...draft.levels]
@@ -74,22 +73,17 @@ export function ToolFactorDialog({ toolNodeId, graph, factors, initialMode, onCl
     ;[nextLabels[index], nextLabels[index + offset]] = [nextLabels[index + offset], nextLabels[index]]
     setDraft({ ...draft, levels, level_labels: nextLabels })
   }
-  async function commit(remove = false) {
-    if (!remove && blockedReason) return
-    setSaving(true)
-    setError('')
-    try {
-      if (remove && current) await onRemove(current.name)
-      else {
-        await onSave({ ...draft, name: draft.name.trim(), level_labels: labels.map((label) => label.trim()) }, ownerId, current?.name)
-        onClose()
-      }
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not save the tool factor.')
-    } finally { setSaving(false) }
-  }
   const valid = draft.name.trim() && ownerId && labels.length === draft.levels.length && labels.every((label) => label.trim()) && new Set(labels.map((label) => label.trim())).size === labels.length
-  return <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
+  const editor = useExplicitSave({
+    dirty,
+    savableAsIs: !current || (current.level_type ?? 'boolean') !== draft.level_type,
+    canSave: !!valid && !blockedReason,
+    save: () => onSave({ ...draft, name: draft.name.trim(), level_labels: labels.map((label) => label.trim()) }, ownerId, current?.name),
+    onClose,
+    failureMessage: 'Could not save the tool factor.',
+  })
+  const { saving, error } = editor
+  return <Dialog open onOpenChange={(open) => !open && editor.requestClose()}>
     <DialogContent className="sm:max-w-xl">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2"><Split className="size-5 text-chart-2" />Tool factor</DialogTitle>
@@ -114,10 +108,11 @@ export function ToolFactorDialog({ toolNodeId, graph, factors, initialMode, onCl
         {mode === 'tool_names' && <Button variant="outline" size="sm" disabled={saving} onClick={() => setDraft({ ...draft, levels: [...draft.levels, []], level_labels: [...labels, `Level ${draft.levels.length + 1}`] })}>Add level</Button>}
         <p className="text-xs text-muted-foreground">Shared factors require matching Tool connections. Changes require design review and regeneration.</p>
         </>}
-        {current && <Button variant="destructive" size="sm" disabled={saving} onClick={() => void commit(true)}>Remove factor</Button>}
+        {current && <Button variant="destructive" size="sm" disabled={saving} onClick={() => void editor.run(() => onRemove(current.name))}>Remove factor</Button>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
-      <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || !!blockedReason} onClick={() => void commit()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>
+      {editor.showActions && <DialogFooter><Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button><Button disabled={saving || !valid || !!blockedReason} onClick={() => void editor.save()}>{saving ? 'Saving…' : 'Save factor'}</Button></DialogFooter>}
+      {editor.prompt}
     </DialogContent>
   </Dialog>
 }

@@ -65,12 +65,16 @@ export function protocolForExperimentQueryKey(experimentId: string) {
 // JSONB may return object keys in a different order from the authored canvas.
 // Canonicalize objects for comparison, retaining meaningful array order and
 // the same undefined-field handling as the JSON sent to the API.
-export function serializeProtocolGraph(graph: ProtocolGraph): string {
-  return JSON.stringify(graph, (_key, value: unknown) =>
-    value !== null && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0))
-      : value,
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) =>
+    item !== null && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0))
+      : item,
   )
+}
+
+export function serializeProtocolGraph(graph: ProtocolGraph): string {
+  return canonicalJson(graph)
 }
 
 // An autosave PATCH and a publish POST can overlap. The PATCH response is

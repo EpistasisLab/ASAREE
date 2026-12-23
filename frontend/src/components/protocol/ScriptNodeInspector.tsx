@@ -7,6 +7,7 @@ import { EditableNodeTitle } from './EditableNodeTitle'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { NodeInspectorDialog } from './NodeInspectorDialog'
+import { useLeaveInspector } from './nodeInspectorSession'
 import { PythonCodeEditor } from './PythonCodeEditor'
 import { useProtocolCanvasActions } from './ProtocolCanvasContext'
 import type { ScriptNodeConfig, ScriptNodeData, ProtocolNode } from '@/types/protocols'
@@ -32,6 +33,7 @@ export function ScriptNodeInspector({
   onClose: () => void
 }) {
   const { requestEditFactor } = useProtocolCanvasActions()
+  const leaveInspector = useLeaveInspector()
   if (!node) return null
   const data = node.data
   const config = data.config
@@ -102,7 +104,7 @@ export function ScriptNodeInspector({
         />
       </div>
 
-      <div className="space-y-1.5"><Label>Code</Label>{bindings.config && <Button variant="ghost" size="sm" onClick={() => requestEditFactor(bindings.config)}>Factor: {bindings.config}</Button>}<PythonCodeEditor value={config.code} onChange={(code) => patchConfig({ code })} height="max(12rem, calc(100vh - 22rem))" /></div>
+      <div className="space-y-1.5"><Label>Code</Label>{bindings.config && <Button variant="ghost" size="sm" onClick={() => leaveInspector(() => requestEditFactor(bindings.config))}>Factor: {bindings.config}</Button>}<PythonCodeEditor value={config.code} onChange={(code) => patchConfig({ code })} height="max(12rem, calc(100vh - 22rem))" /></div>
 
     </NodeInspectorDialog>
   )

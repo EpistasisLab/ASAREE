@@ -13,6 +13,7 @@ import { EditableNodeTitle } from './EditableNodeTitle'
 import { FactorBindableField } from './FactorBindableField'
 import { ReceivesSummary, SendsSummary } from './HandoffSummary'
 import { NodeInspectorDialog } from './NodeInspectorDialog'
+import { useLeaveInspector } from './nodeInspectorSession'
 import { NodeRunOutputPanel, ReceivedPromptPanel, UnresolvedReferencesNote } from './NodeRunOutputPanel'
 import { PromptPreviewPanel } from './PromptPreviewPanel'
 import { PromptReferenceField } from './PromptReferenceField'
@@ -20,6 +21,7 @@ import { useProtocolCanvasActions } from './ProtocolCanvasContext'
 import { RESIZE_HANDLE_CLASSNAME, useResizablePane } from './useResizablePane'
 import { experimentsApi } from '@/api/client'
 import { referenceLabel, seedPromptText } from '@/lib/promptReferences'
+import type { DesignFactor } from '@/types/experiments'
 import type { HandoffPeers, PromptReferenceScope } from '@/lib/promptReferences'
 import type { AgentNodeConfig, AgentNodeData, NodeRunState, PromptPreview, ProtocolNode } from '@/types/protocols'
 
@@ -71,6 +73,7 @@ export function AgentNodeInspector({
   previewGraph,
   nodeRun,
   onChange,
+  onCreateFactor,
   onDelete,
   onClose,
 }: {
@@ -97,10 +100,14 @@ export function AgentNodeInspector({
   fetchPromptPreview: (nodeId: string, rowIndex?: number) => Promise<PromptPreview>
   nodeRun?: NodeRunState
   onChange: (nodeId: string, data: AgentNodeData) => void
+  // Writes the factor and its binding itself, so it bypasses the inspector's
+  // draft. FactorBindableField makes sure there are no unsaved edits first.
+  onCreateFactor: (factor: DesignFactor, field: { nodeId: string; fieldPath: string }) => Promise<unknown>
   onDelete: (nodeId: string) => void
   onClose: () => void
 }) {
   const { requestConnectorAdd, convertLegacyOutputContract } = useProtocolCanvasActions()
+  const leaveInspector = useLeaveInspector()
   const isSubAgent = node?.type === 'sub_agent'
   // Measured at drag start so each pane's ceiling accounts for what the other
   // one is currently taking; read through a ref because the two hooks below
@@ -174,10 +181,6 @@ export function AgentNodeInspector({
     onChange(node!.id, { ...data, config: { ...config, ...patch } })
   }
 
-  function bindFactor(fieldPath: string, factorName: string) {
-    onChange(node!.id, { ...data, factor_bindings: { ...bindings, [fieldPath]: factorName } })
-  }
-
   function unbindFactor(fieldPath: string) {
     const next = { ...bindings }
     delete next[fieldPath]
@@ -210,7 +213,7 @@ export function AgentNodeInspector({
               levelType="boolean"
               currentValue={data.active ?? true}
               boundFactorName={bindings.active}
-              onBind={(name) => bindFactor('active', name)}
+              onCreate={(factor) => onCreateFactor(factor, { nodeId: node.id, fieldPath: 'active' })}
               onUnbind={() => unbindFactor('active')}
             >
               {(trigger) => trigger}
@@ -345,7 +348,7 @@ export function AgentNodeInspector({
                 levelType="text"
                 currentValue={config.prompt}
                 boundFactorName={bindings['config.prompt']}
-                onBind={(name) => bindFactor('config.prompt', name)}
+                onCreate={(factor) => onCreateFactor(factor, { nodeId: node.id, fieldPath: 'config.prompt' })}
                 onUnbind={() => unbindFactor('config.prompt')}
               >
                 {(trigger) => (
@@ -404,7 +407,7 @@ export function AgentNodeInspector({
                         </div>
                       ))}
                     </div>
-                    <Button size="sm" variant="outline" onClick={() => convertLegacyOutputContract(node.id)}>
+                    <Button size="sm" variant="outline" onClick={() => leaveInspector(() => convertLegacyOutputContract(node.id))}>
                       Convert to an Output Parser node
                     </Button>
                   </>
@@ -450,7 +453,7 @@ export function AgentNodeInspector({
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => requestConnectorAdd({ nodeId: node.id, slot: 'output_parser' })}
+                          onClick={() => leaveInspector(() => requestConnectorAdd({ nodeId: node.id, slot: 'output_parser' }))}
                         >
                           Connect an Output Parser
                         </Button>
@@ -489,7 +492,7 @@ export function AgentNodeInspector({
                 levelType="text"
                 currentValue={config.system_prompt}
                 boundFactorName={bindings['config.system_prompt']}
-                onBind={(name) => bindFactor('config.system_prompt', name)}
+                onCreate={(factor) => onCreateFactor(factor, { nodeId: node.id, fieldPath: 'config.system_prompt' })}
                 onUnbind={() => unbindFactor('config.system_prompt')}
               >
                 {(trigger) => (

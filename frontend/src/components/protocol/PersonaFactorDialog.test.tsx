@@ -17,7 +17,7 @@ it('keeps the dialog open after removal and permits choosing another factor type
   const { rerender } = render(<PersonaFactorDialog personaNodeId="persona" graph={graph} factors={[{ name: 'Persona enabled', level_type: 'boolean', levels: [false, true] }]} onClose={close} onSave={vi.fn()} onRemove={remove} />)
   fireEvent.click(screen.getByRole('button', { name: 'Remove factor' }))
   await waitFor(() => expect(remove).toHaveBeenCalledWith('Persona enabled'))
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Remove factor' })).toBeEnabled())
   expect(close).not.toHaveBeenCalled()
   const updated = { ...graph, nodes: graph.nodes.map((node) => ({ ...node, data: { ...node.data, factor_bindings: {} } })) }
   rerender(<PersonaFactorDialog personaNodeId="persona" graph={updated} factors={[]} onClose={close} onSave={vi.fn()} onRemove={remove} />)
@@ -109,7 +109,7 @@ it('blocks an incomplete shared group while keeping its factor removable', async
   } as unknown as ProtocolGraph
   render(<PersonaFactorDialog personaNodeId="b" graph={sharedGraph} factors={[{ name: 'Shared', level_type: 'persona_selection', levels: [['a'], ['b']] }]} onClose={vi.fn()} onSave={vi.fn()} onRemove={remove} />)
   expect(screen.getByRole('status')).toHaveTextContent('exactly the same Agents')
-  expect(screen.getByRole('button', { name: 'Save factor' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Save factor' })).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Remove factor' }))
   await waitFor(() => expect(remove).toHaveBeenCalledWith('Shared'))
 })

@@ -294,7 +294,7 @@ export function bindableFieldsForNode(node: Node): BindableFieldSpec[] {
 
 export interface UnboundField {
   pickerGroup?: { id: string; label: string; category: string; componentId: string; componentLabel: string }
-  connectorFactor?: { kind: 'agent' | 'script' | 'tool' | 'persona' | 'skill' | 'sub_agent' | 'dataset' | 'knowledge' | 'model' | 'pattern' | 'memory'; nodeId: string; mode: LevelType; agentId?: string; memoryPath?: MemoryFactorPath }
+  connectorFactor?: { kind: 'switch' | 'agent' | 'script' | 'tool' | 'persona' | 'skill' | 'sub_agent' | 'dataset' | 'knowledge' | 'model' | 'pattern' | 'memory'; nodeId: string; mode: LevelType; agentId?: string; memoryPath?: MemoryFactorPath }
   nodeId: string
   nodeLabel: string
   fieldPath: string
@@ -488,6 +488,8 @@ export function unboundBindableFields(nodes: Node[], edges: Edge[]): UnboundFiel
 }
 
 /** Creation entries route connector choices through their dedicated factor dialogs. */
+export const SWITCH_FACTOR_NODE_TYPES = new Set(['critic_gate', 'output_parser'])
+
 export function factorCreationFields(nodes: Node[], edges: Edge[], editingBindings?: ReadonlySet<string>): UnboundField[] {
   const fields = unboundBindableFields(nodes, edges).filter((field) => {
     const node = nodes.find((candidate) => candidate.id === field.nodeId)
@@ -572,6 +574,10 @@ export function factorCreationFields(nodes: Node[], edges: Edge[], editingBindin
     if (MODEL_NODE_TYPES.has(nodes.find((node) => node.id === field.nodeId)?.type ?? '')) {
       field.connectorFactor = { kind: 'model', nodeId: field.nodeId, mode: field.levelType }
     }
+    // A node whose only factor is its on/off switch (OnOffFactorDialog).
+    if (SWITCH_FACTOR_NODE_TYPES.has(nodes.find((node) => node.id === field.nodeId)?.type ?? '') && field.fieldPath === 'config.enabled') {
+      field.connectorFactor = { kind: 'switch', nodeId: field.nodeId, mode: 'boolean' }
+    }
   }
   const graph = { nodes, edges } as unknown as ProtocolGraph
   const sharedChoices = new Set<string>()
@@ -585,7 +591,8 @@ export function factorCreationFields(nodes: Node[], edges: Edge[], editingBindin
     return true
   }).map((field) => {
     const node = nodes.find((candidate) => candidate.id === field.nodeId)!
-    const kind = field.connectorFactor?.kind ?? node.type ?? 'node'
+    // A switch factor is grouped under its own node, like a plain field.
+    const kind = (field.connectorFactor?.kind === 'switch' ? undefined : field.connectorFactor?.kind) ?? node.type ?? 'node'
     const agentKinds = ['agent', 'sub_agent']
     const targets = nodes.filter((candidate) => agentKinds.includes(candidate.type ?? '') && edges.some((edge) =>
       edge.source === node.id && edge.target === candidate.id && (kind !== 'memory' || edge.targetHandle === 'memory')))

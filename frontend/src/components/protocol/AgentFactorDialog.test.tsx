@@ -67,6 +67,6 @@ it('removes a factor through its selected field without closing the dialog', asy
   render(<AgentFactorDialog node={bound} factors={[{ name: 'Available', levels: [true, false] }]} referenceScope={EMPTY_SCOPE} onClose={close} onSave={vi.fn()} onRemove={remove} />)
   fireEvent.click(screen.getByRole('button', { name: 'Remove factor' }))
   await waitFor(() => expect(remove).toHaveBeenCalledWith('Available', 'active'))
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Remove factor' })).toBeEnabled())
   expect(close).not.toHaveBeenCalled()
 })

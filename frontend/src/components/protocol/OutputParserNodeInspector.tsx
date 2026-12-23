@@ -3,7 +3,7 @@ import { nodeAccent } from '@/lib/nodeAccent'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { EditableNodeTitle } from './EditableNodeTitle'
-import { FactorBindableField } from './FactorBindableField'
+import { BoundFactorLink, MakeFactorNote } from './InspectorFactorNotes'
 import { NodeInspectorDialog } from './NodeInspectorDialog'
 import { OutputContractEditor } from './OutputContractEditor'
 import type { OutputParserNodeConfig, OutputParserNodeData, ProtocolNode } from '@/types/protocols'
@@ -16,18 +16,11 @@ const ACCENT = nodeAccent('output_parser')
 // buried two tabs deep in whichever agent happens to own it.
 export function OutputParserNodeInspector({
   node,
-  experimentId,
-  factorNodeLabel,
   onChange,
   onDelete,
   onClose,
 }: {
   node: (ProtocolNode & { data: OutputParserNodeData }) | null
-  experimentId: string | null
-  // The agent-traced display label (see bindableFields.ts's agentTracedLabel)
-  // -- distinct from data.label, which is this node's own plain label shown in
-  // the header title.
-  factorNodeLabel: string
   onChange: (nodeId: string, data: OutputParserNodeData) => void
   onDelete: (nodeId: string) => void
   onClose: () => void
@@ -39,16 +32,6 @@ export function OutputParserNodeInspector({
 
   function patchConfig(patch: Partial<OutputParserNodeConfig>) {
     onChange(node!.id, { ...data, config: { ...config, ...patch } })
-  }
-
-  function bindFactor(fieldPath: string, factorName: string) {
-    onChange(node!.id, { ...data, factor_bindings: { ...bindings, [fieldPath]: factorName } })
-  }
-
-  function unbindFactor(fieldPath: string) {
-    const next = { ...bindings }
-    delete next[fieldPath]
-    onChange(node!.id, { ...data, factor_bindings: next })
   }
 
   return (
@@ -81,33 +64,21 @@ export function OutputParserNodeInspector({
         is read back with no extra model call. A run whose answer arrives without that block falls back to a second
         model call to extract them, and says so in its caveats.
       </div>
-      {/* Bindable as a plain boolean, like Memory's and a Tool node's:
-          "structured output vs. prose" is a legitimate treatment to compare
-          across cells, and it's the only way to A/B the extra call. */}
-      <FactorBindableField
-        experimentId={experimentId}
-        fieldPath="config.enabled"
-        defaultLabel="Enabled"
-        nodeLabel={factorNodeLabel}
-        levelType="boolean"
-        boundFactorName={bindings['config.enabled']}
-        onBind={(name) => bindFactor('config.enabled', name)}
-        onUnbind={() => unbindFactor('config.enabled')}
-      >
-        {(trigger) => (
-          <div className="flex w-full items-center justify-between rounded-lg border px-3 py-2">
-            <Label htmlFor="output-parser-enabled" className="flex items-center gap-1.5">
-              Enabled
-              {trigger}
-            </Label>
-            <Switch
-              id="output-parser-enabled"
-              checked={config.enabled ?? true}
-              onCheckedChange={(checked) => patchConfig({ enabled: checked })}
-            />
-          </div>
-        )}
-      </FactorBindableField>
+      {/* "Structured output vs. prose" is a legitimate treatment to compare
+          across cells, and the only way to A/B the extra call: the node
+          toolbar makes it a factor. */}
+      <MakeFactorNote nodeKind="Output Parser" />
+      <div className="flex w-full items-center justify-between rounded-lg border px-3 py-2">
+        <div>
+          <Label htmlFor="output-parser-enabled">Enabled</Label>
+          <BoundFactorLink name={bindings['config.enabled']} />
+        </div>
+        <Switch
+          id="output-parser-enabled"
+          checked={config.enabled ?? true}
+          onCheckedChange={(checked) => patchConfig({ enabled: checked })}
+        />
+      </div>
       <OutputContractEditor
         value={config.output_contract}
         onChange={(next) => patchConfig({ output_contract: next })}

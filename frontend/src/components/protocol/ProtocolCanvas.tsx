@@ -148,8 +148,6 @@ import {
   restoredFactors,
   restoredGraph,
   type DeletionRecord,
-  type FactorClash,
-  type FactorClashChoice,
 } from './nodeDeletion'
 import { DEFAULT_ZOOM } from './constants'
 import { FactorEditorDialog } from './FactorEditorDialog'
@@ -541,7 +539,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   const [restoreNotice, setRestoreNotice] = useState<{ id: number; message: string; detail?: string } | null>(null)
   const [restoring, setRestoring] = useState(false)
   const [restoreError, setRestoreError] = useState<string>()
-  const [factorClashList, setFactorClashList] = useState<FactorClash[] | null>(null)
+  const [factorClashList, setFactorClashList] = useState<string[] | null>(null)
   const toastSeqRef = useRef(0)
   // Dismissible error banner (own close button, no auto-hide) --
   // reset on every new Run click so a fresh attempt always gets a clean
@@ -2220,7 +2218,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   // Puts the latest deletion back into the canvas as it is now, in one save:
   // its nodes, the connections that are still valid, the factors it removed,
   // and the nodes and factors it rewrote (unless changed since).
-  async function undoDeletion(choices: ReadonlyMap<string, FactorClashChoice> = new Map()) {
+  async function undoDeletion(newNames: ReadonlyMap<string, string> = new Map()) {
     if (!lastDeletion || restoring || experimentLocked) return
     const { record } = lastDeletion
     const graph = restoredGraph(record, { nodes, edges }, (edge, allNodes, allEdges) => isProtocolConnectionValid(edge, allNodes, allEdges, isSequential))
@@ -2237,7 +2235,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
           nodes: change.nodes,
           edges: change.edges,
           factors: (current) => {
-            const restored = restoredFactors(current, record, choices)
+            const restored = restoredFactors(current, record, newNames)
             restored.renames.forEach((name, previous) => renames.set(previous, name))
             declared.names = new Set(restored.factors.map((factor) => factor.name))
             return restored.factors
@@ -2263,7 +2261,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
 
   function requestUndoDeletion() {
     if (!lastDeletion || restoring || factorClashList) return
-    const clashes = experimentId ? factorClashes(lastDeletion.record, factors, nodes) : []
+    const clashes = experimentId ? factorClashes(lastDeletion.record, factors) : []
     if (clashes.length) setFactorClashList(clashes)
     else void undoDeletion()
   }
@@ -2719,7 +2717,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
             setFactorClashList(null)
             setRestoreError(undefined)
           }}
-          onConfirm={(choices) => void undoDeletion(choices)}
+          onConfirm={(newNames) => void undoDeletion(newNames)}
         />
       )}
       {pendingRunConfirm && (

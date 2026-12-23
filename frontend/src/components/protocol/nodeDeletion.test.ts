@@ -124,15 +124,14 @@ describe('deleting from a tool-selection agent', () => {
     expect(skipped.skippedEdges).toBe(1)
   })
 
-  it('lets a restored factor use a clashing new factor or come back renamed', () => {
+  it('brings a clashing restored factor back under a new name, never sharing the new factor', () => {
     const { nodesAfter, edgesAfter, after, record } = deleteAndRecord(['agent'], ['Tools'], [tools])
     const replacement: DesignFactor = { ...tools, levels: [['a']] }
-    expect(factorClashes(record, [...after, replacement], nodesAfter)).toEqual([{ name: 'Tools', canUseNew: true }])
-    const owner = node('other-agent', 'agent', { factor_bindings: { tool_selection: 'Tools' } })
-    expect(factorClashes(record, [replacement], [...nodesAfter, owner])).toEqual([{ name: 'Tools', canUseNew: false }])
+    expect(factorClashes(record, after)).toEqual([])
+    expect(factorClashes(record, [...after, replacement])).toEqual(['Tools'])
 
-    expect(restoredFactors([replacement], record, new Map([['Tools', { action: 'use-new' as const }]])).factors).toEqual([replacement])
-    const renamed = restoredFactors([replacement], record, new Map([['Tools', { action: 'rename' as const, name: 'Old tools' }]]))
+    expect(restoredFactors([replacement], record, new Map()).factors).toEqual([{ ...tools, name: 'Tools (restored)' }, replacement])
+    const renamed = restoredFactors([replacement], record, new Map([['Tools', 'Old tools']]))
     expect(renamed.factors).toEqual([{ ...tools, name: 'Old tools' }, replacement])
     const graph = restoredGraph(record, { nodes: nodesAfter, edges: edgesAfter }, valid)
       .update(renamed.renames, () => new Set(['Old tools', 'Tools']))

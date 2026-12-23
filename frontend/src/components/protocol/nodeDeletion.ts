@@ -139,25 +139,12 @@ export function deletionRecord(
   }
 }
 
-// A removed factor whose name has been taken since. The restored node can bind
-// to the new factor only if that one varies the same kind of thing and isn't
-// already a selection another node owns.
-export interface FactorClash {
-  name: string
-  canUseNew: boolean
-}
-
-export type FactorClashChoice = { action: 'use-new' } | { action: 'rename'; name: string }
-
-const OWNED_SELECTION = /_(selection|toggle)$/
-
-export function factorClashes(record: DeletionRecord, declared: DesignFactor[], nodes: Node[]): FactorClash[] {
-  return record.removedFactors.flatMap(({ factor }) => {
-    const current = declared.find((candidate) => candidate.name === factor.name)
-    if (!current) return []
-    const owned = OWNED_SELECTION.test(current.level_type ?? '') && nodes.some((node) => Object.values(bindingsOf(node)).includes(current.name))
-    return [{ name: factor.name, canUseNew: current.level_type === factor.level_type && !owned }]
-  })
+// Removed factors whose names have been taken since. They can't come back
+// under their old name, and a restored node never binds to the new factor:
+// sharing one factor would make two nodes vary together. The user renames each.
+export function factorClashes(record: DeletionRecord, declared: DesignFactor[]): string[] {
+  const taken = new Set(declared.map((factor) => factor.name))
+  return record.removedFactors.map(({ factor }) => factor.name).filter((name) => taken.has(name))
 }
 
 function unusedName(base: string, declared: DesignFactor[]): string {
@@ -171,8 +158,10 @@ function unusedName(base: string, declared: DesignFactor[]): string {
 // The factor list with a deletion put back: removed factors return to their
 // place (or under the name the user chose, when theirs was taken), and factors
 // the deletion rewrote go back to how they were unless changed since.
-// `renames` maps a restored factor's old name to the one it returns under.
-export function restoredFactors(declared: DesignFactor[], record: DeletionRecord, choices: ReadonlyMap<string, FactorClashChoice>) {
+// `newNames` holds the user's names for clashing factors; one taken without
+// asking (a stale factor list) gets a free "(restored)" name. `renames` maps a
+// restored factor's old name to the one it returns under.
+export function restoredFactors(declared: DesignFactor[], record: DeletionRecord, newNames: ReadonlyMap<string, string>) {
   let factors = declared.map((factor) => {
     const rewrite = record.rewrittenFactors.find(({ after }) => after.name === factor.name)
     return rewrite && same(rewrite.after, factor) ? rewrite.before : factor
@@ -181,9 +170,7 @@ export function restoredFactors(declared: DesignFactor[], record: DeletionRecord
   for (const { factor, index } of record.removedFactors) {
     let name = factor.name
     if (factors.some((candidate) => candidate.name === name)) {
-      const choice = choices.get(name)
-      if (choice?.action === 'use-new') continue
-      name = unusedName(choice?.action === 'rename' && choice.name.trim() ? choice.name.trim() : `${factor.name} (restored)`, factors)
+      name = unusedName(newNames.get(name)?.trim() || `${factor.name} (restored)`, factors)
       renames.set(factor.name, name)
     }
     factors = factors.toSpliced(Math.min(index, factors.length), 0, { ...factor, name })

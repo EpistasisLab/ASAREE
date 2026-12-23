@@ -1035,7 +1035,7 @@ describe('ProtocolCanvas connector adds', () => {
       expect(protocolsApi.saveFactors).toHaveBeenCalledTimes(2)
     })
 
-    it('asks what to do when a restored factor’s name was taken since', async () => {
+    it('asks for a new name when a restored factor’s name was taken since', async () => {
       const stored = storeExperiment(experimentWith([memoryFactor]))
       const { client } = renderCanvas(memoryGraph(), 'experiment-1')
       await screen.findByText('Notes')
@@ -1050,8 +1050,9 @@ describe('ProtocolCanvas connector adds', () => {
       await waitFor(() => expect(client.getQueryData<Experiment>(['experiments', 'experiment-1'])?.design_spec?.factors).toEqual([replacement]))
 
       fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }))
-      const clash = within(await screen.findByRole('dialog', { name: 'Restore factors' }))
-      expect(clash.getByRole('radio', { name: /Use the new factor/ })).toBeDisabled()
+      const clash = within(await screen.findByRole('dialog', { name: 'Rename restored factors' }))
+      expect(clash.getByText('A factor named “Memory on” already exists.')).toBeInTheDocument()
+      expect(clash.queryByRole('radio')).not.toBeInTheDocument()
       const name = clash.getByRole('textbox', { name: 'New name for Memory on' })
       fireEvent.change(name, { target: { value: 'Memory on' } })
       expect(clash.getByRole('alert')).toHaveTextContent('A factor with this name already exists.')

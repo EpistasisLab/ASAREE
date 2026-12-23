@@ -2395,7 +2395,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
               onDismiss={dismissDeletionToast}
             />
           ) : restoreNotice && (
-            <CanvasToast key={restoreNotice.id} message={restoreNotice.message} detail={restoreNotice.detail} durationMs={8_000} onDismiss={dismissRestoreNotice} />
+            <CanvasToast key={restoreNotice.id} message={restoreNotice.message} detail={restoreNotice.detail} durationMs={restoreNotice.detail ? 8_000 : 5_000} onDismiss={dismissRestoreNotice} />
           )}
           <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
             {isRunning && (

@@ -148,34 +148,47 @@ export function factorClashes(record: DeletionRecord, declared: DesignFactor[]):
     .filter((name) => declared.some((factor) => sameFactorName(factor.name, name)))
 }
 
-// Names are compared as displayed, so "A:B" and "A › B" count as one.
-function unusedName(base: string, declared: DesignFactor[]): string {
-  const taken = (name: string) => declared.some((factor) => sameFactorName(factor.name, name))
-  if (!taken(base)) return base
-  let n = 2
-  while (taken(`${base} ${n}`)) n += 1
-  return `${base} ${n}`
+// Restoring stopped because these removed factors need a new name: their own
+// is taken (perhaps only on the server, when the canvas's list was stale), or
+// the one given for them is. `taken` lists every name a new one must avoid.
+export class FactorClashError extends Error {
+  readonly names: string[]
+  readonly taken: string[]
+  constructor(names: string[], taken: string[]) {
+    super('Some restored factors need a new name.')
+    this.names = names
+    this.taken = taken
+  }
 }
 
 // The factor list with a deletion put back: removed factors return to their
-// place (or under the name the user chose, when theirs was taken), and factors
-// the deletion rewrote go back to how they were unless changed since.
-// `newNames` holds the user's names for clashing factors; one taken without
-// asking (a stale factor list) gets a free "(restored)" name. `renames` maps a
-// restored factor's old name to the one it returns under.
+// place, under the name the user gave in `newNames` when theirs was taken, and
+// factors the deletion rewrote go back to how they were unless changed since.
+// Throws FactorClashError rather than picking a name itself. `renames` maps a
+// restored factor's old name to the one it returns under. Names are compared
+// as displayed, so "A:B" and "A › B" count as one.
 export function restoredFactors(declared: DesignFactor[], record: DeletionRecord, newNames: ReadonlyMap<string, string>) {
   let factors = declared.map((factor) => {
     const rewrite = record.rewrittenFactors.find(({ after }) => after.name === factor.name)
     return rewrite && same(rewrite.after, factor) ? rewrite.before : factor
   })
+  const used = [...factors.map((factor) => factor.name), ...record.removedFactors.map(({ factor }) => factor.name)]
+  const isUsed = (name: string) => used.some((other) => sameFactorName(other, name))
   const renames = new Map<string, string>()
-  for (const { factor, index } of record.removedFactors) {
-    let name = factor.name
-    if (factors.some((candidate) => sameFactorName(candidate.name, name))) {
-      name = unusedName(newNames.get(name)?.trim() || `${factor.name} (restored)`, factors)
-      renames.set(factor.name, name)
+  const unresolved: string[] = []
+  for (const { factor } of record.removedFactors) {
+    if (!factors.some((candidate) => sameFactorName(candidate.name, factor.name))) continue
+    const chosen = newNames.get(factor.name)?.trim() ?? ''
+    if (!chosen || isUsed(chosen)) {
+      unresolved.push(factor.name)
+      continue
     }
-    factors = factors.toSpliced(Math.min(index, factors.length), 0, { ...factor, name })
+    used.push(chosen)
+    renames.set(factor.name, chosen)
+  }
+  if (unresolved.length) throw new FactorClashError(unresolved, used)
+  for (const { factor, index } of record.removedFactors) {
+    factors = factors.toSpliced(Math.min(index, factors.length), 0, { ...factor, name: renames.get(factor.name) ?? factor.name })
   }
   return { factors, renames }
 }

@@ -1065,6 +1065,31 @@ describe('ProtocolCanvas connector adds', () => {
       expect(persistedGraph(client).nodes.find((node) => node.id === 'memory')?.data.factor_bindings).toEqual({ 'config.enabled': 'Old memory' })
     })
 
+    it('asks for a new name when only the server knows the restored factor’s name is taken', async () => {
+      const stored = storeExperiment(experimentWith([memoryFactor]))
+      const { client } = renderCanvas(memoryGraph(), 'experiment-1')
+      await screen.findByText('Notes')
+      clickDelete('memory')
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete this node?' })).getByRole('button', { name: 'Delete' }))
+      await screen.findByRole('status')
+      // Taken elsewhere, without this canvas's factor list hearing of it.
+      const replacement = { name: 'Memory on', levels: ['a', 'b'], level_type: 'string' as const }
+      await experimentsApi.update('experiment-1', { design_spec: { factors: [replacement], metrics: [] } })
+      vi.mocked(protocolsApi.saveFactors).mockClear()
+
+      fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }))
+      const clash = within(await screen.findByRole('dialog', { name: 'Rename restored factors' }))
+      expect(protocolsApi.saveFactors).not.toHaveBeenCalled()
+      const name = clash.getByRole('textbox', { name: 'New name for Memory on' })
+      expect(name).toHaveValue('')
+      fireEvent.change(name, { target: { value: 'Old memory' } })
+      fireEvent.click(clash.getByRole('button', { name: 'Restore' }))
+
+      expect(await screen.findByText('Deletion undone.')).toBeInTheDocument()
+      expect(stored().design_spec?.factors).toEqual([{ ...memoryFactor, name: 'Old memory' }, replacement])
+      expect(persistedGraph(client).nodes.find((node) => node.id === 'memory')?.data.factor_bindings).toEqual({ 'config.enabled': 'Old memory' })
+    })
+
     it('takes an Agent’s pattern with it and offers only its unshared, non-Agent connectors', async () => {
       storeExperiment(experimentWith([]))
       const { client } = renderCanvas({

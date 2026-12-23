@@ -139,6 +139,7 @@ import { FactorClashDialog } from './FactorClashDialog'
 import {
   datasetNamesById,
   deletionRecord,
+  FactorClashError,
   factorClashes,
   factorsAfterDeletion,
   factorsLosingLevels,
@@ -539,7 +540,7 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   const [restoreNotice, setRestoreNotice] = useState<{ id: number; message: string; detail?: string } | null>(null)
   const [restoring, setRestoring] = useState(false)
   const [restoreError, setRestoreError] = useState<string>()
-  const [factorClashList, setFactorClashList] = useState<string[] | null>(null)
+  const [factorClashList, setFactorClashList] = useState<{ names: string[]; taken: string[] } | null>(null)
   const toastSeqRef = useRef(0)
   // Dismissible error banner (own close button, no auto-hide) --
   // reset on every new Run click so a fresh attempt always gets a clean
@@ -2253,7 +2254,10 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       ]
       setRestoreNotice({ id: ++toastSeqRef.current, message: 'Deletion undone.', detail: details.join(' ') || undefined })
     } catch (error) {
-      setRestoreError(`Couldn’t undo. ${error instanceof Error ? error.message : 'Try again.'}`)
+      // The server's factor list had clashes the canvas's didn't, or a chosen
+      // name was taken meanwhile: ask for names rather than picking any.
+      if (error instanceof FactorClashError) setFactorClashList({ names: error.names, taken: error.taken })
+      else setRestoreError(`Couldn’t undo. ${error instanceof Error ? error.message : 'Try again.'}`)
     } finally {
       setRestoring(false)
     }
@@ -2262,8 +2266,12 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   function requestUndoDeletion() {
     if (!lastDeletion || restoring || factorClashList) return
     const clashes = experimentId ? factorClashes(lastDeletion.record, factors) : []
-    if (clashes.length) setFactorClashList(clashes)
-    else void undoDeletion()
+    if (clashes.length) {
+      setFactorClashList({
+        names: clashes,
+        taken: [...factors.map((factor) => factor.name), ...lastDeletion.record.removedFactors.map(({ factor }) => factor.name)],
+      })
+    } else void undoDeletion()
   }
   const requestUndoRef = useRef(requestUndoDeletion)
   requestUndoRef.current = requestUndoDeletion
@@ -2709,8 +2717,9 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       )}
       {factorClashList && (
         <FactorClashDialog
-          clashes={factorClashList}
-          takenNames={factors.map((factor) => factor.name)}
+          key={factorClashList.names.join('\n')}
+          clashes={factorClashList.names}
+          takenNames={factorClashList.taken}
           busy={restoring}
           error={restoreError}
           onCancel={() => {

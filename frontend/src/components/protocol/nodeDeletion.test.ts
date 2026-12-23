@@ -4,6 +4,7 @@ import type { DesignFactor } from '@/types/experiments'
 import {
   datasetNamesById,
   deletionRecord,
+  FactorClashError,
   factorClashes,
   factorsAfterDeletion,
   factorsLosingLevels,
@@ -130,7 +131,16 @@ describe('deleting from a tool-selection agent', () => {
     expect(factorClashes(record, after)).toEqual([])
     expect(factorClashes(record, [...after, replacement])).toEqual(['Tools'])
 
-    expect(restoredFactors([replacement], record, new Map()).factors).toEqual([{ ...tools, name: 'Tools (restored)' }, replacement])
+    expect(() => restoredFactors([replacement], record, new Map())).toThrow(FactorClashError)
+    const takenName = (() => {
+      try {
+        restoredFactors([replacement], record, new Map([['Tools', 'Tools']]))
+      } catch (error) {
+        return error
+      }
+    })()
+    expect(takenName).toBeInstanceOf(FactorClashError)
+    expect(takenName).toMatchObject({ names: ['Tools'] })
     const renamed = restoredFactors([replacement], record, new Map([['Tools', 'Old tools']]))
     expect(renamed.factors).toEqual([{ ...tools, name: 'Old tools' }, replacement])
     const graph = restoredGraph(record, { nodes: nodesAfter, edges: edgesAfter }, valid)

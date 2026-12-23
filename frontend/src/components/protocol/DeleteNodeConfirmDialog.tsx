@@ -17,12 +17,15 @@ export interface NodeDeletionChoice {
   factorNames: string[]
 }
 
-function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+function Section({ title, hint, action, children }: { title: string; hint?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="space-y-2">
-      <div>
-        <h3 className="text-sm font-medium">{title}</h3>
-        {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-medium">{title}</h3>
+          {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+        </div>
+        {action}
       </div>
       <ul className="space-y-1.5">{children}</ul>
     </section>
@@ -80,6 +83,8 @@ export function DeleteNodeConfirmDialog({ nodes, related, factorsFor, notesFor, 
     ...related.optional.filter((node) => checkedNodeIds.has(node.id)).map((node) => node.id),
   ]), [checkedNodeIds, nodes, related])
   const factorNames = useMemo(() => factorsFor(nodeIds), [factorsFor, nodeIds])
+  // Shared nodes stay disabled, so "all" means every optional one.
+  const allOptionalChecked = related.optional.length > 0 && related.optional.every((node) => checkedNodeIds.has(node.id))
   const removedFactors = factorNames.filter((name) => !keptFactors.has(name))
   const notes = notesFor(nodeIds, removedFactors)
 
@@ -112,7 +117,20 @@ export function DeleteNodeConfirmDialog({ nodes, related, factorsFor, notesFor, 
             </Section>
           )}
           {related.optional.length + related.shared.length > 0 && (
-            <Section title="Connected nodes" hint="Select any to delete as well.">
+            <Section
+              title="Connected nodes"
+              hint="Select any to delete as well."
+              action={related.optional.length > 1 && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="shrink-0"
+                  onClick={() => setCheckedNodeIds(allOptionalChecked ? new Set() : new Set(related.optional.map((node) => node.id)))}
+                >
+                  {allOptionalChecked ? 'Deselect all' : 'Select all'}
+                </Button>
+              )}
+            >
               {related.optional.map((node) => (
                 <CheckRow key={node.id} label={nodeLabel(node)} checked={checkedNodeIds.has(node.id)}
                   onChange={(on) => setCheckedNodeIds((current) => toggle(current, node.id, on))} />

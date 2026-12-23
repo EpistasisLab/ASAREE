@@ -20,7 +20,9 @@ export function FactorClashDialog({ clashes, takenNames, busy = false, error, on
   onConfirm: (newNames: Map<string, string>) => void
 }) {
   const fieldId = useId()
-  const [newNames, setNewNames] = useState(() => new Map(clashes.map((name) => [name, `${name} (restored)`])))
+  // Empty to start: the user picks each name rather than accepting a suggestion.
+  const [newNames, setNewNames] = useState(() => new Map(clashes.map((name) => [name, ''])))
+  const [touched, setTouched] = useState<ReadonlySet<string>>(() => new Set())
   const problem = (name: string) => {
     const value = newNames.get(name)?.trim() ?? ''
     if (!value) return 'Enter a name.'
@@ -41,7 +43,8 @@ export function FactorClashDialog({ clashes, takenNames, busy = false, error, on
         <div className="max-h-[50vh] space-y-3 overflow-y-auto">
           {clashes.map((name) => {
             const inputId = `${fieldId}-${name}`
-            const message = problem(name)
+            // An untouched empty field just keeps Restore disabled.
+            const message = touched.has(name) ? problem(name) : ''
             return (
               <div key={name} className="space-y-2 rounded-md border border-border p-3">
                 <p className="flex items-start gap-2 text-sm">
@@ -51,7 +54,10 @@ export function FactorClashDialog({ clashes, takenNames, busy = false, error, on
                 <div className="space-y-1">
                   <label htmlFor={inputId} className="text-xs text-muted-foreground">New name for {displayFactorName(name)}</label>
                   <FactorNameInput id={inputId} value={newNames.get(name) ?? ''} disabled={busy}
-                    onValueChange={(value) => setNewNames((current) => new Map(current).set(name, value))} />
+                    onValueChange={(value) => {
+                      setNewNames((current) => new Map(current).set(name, value))
+                      setTouched((current) => new Set(current).add(name))
+                    }} />
                   {message && <p role="alert" className="text-xs text-destructive">{message}</p>}
                 </div>
               </div>

@@ -133,7 +133,23 @@ import { CanvasControls } from './CanvasControls'
 import { CriticGateNodeInspector } from './CriticGateNodeInspector'
 import { ToolStepNodeInspector } from './ToolStepNodeInspector'
 import { DatasetNodeInspector } from './DatasetNodeInspector'
-import { DeleteNodeConfirmDialog } from './DeleteNodeConfirmDialog'
+import { DeleteNodeConfirmDialog, type NodeDeletionChoice } from './DeleteNodeConfirmDialog'
+import { CanvasToast } from './CanvasToast'
+import { FactorClashDialog } from './FactorClashDialog'
+import {
+  datasetNamesById,
+  deletionRecord,
+  FactorClashError,
+  factorClashes,
+  factorsAfterDeletion,
+  factorsLosingLevels,
+  graphWithoutNodes,
+  orphanedFactorNames,
+  relatedNodes,
+  restoredFactors,
+  restoredGraph,
+  type DeletionRecord,
+} from './nodeDeletion'
 import { DEFAULT_ZOOM } from './constants'
 import { FactorEditorDialog } from './FactorEditorDialog'
 import {
@@ -265,6 +281,24 @@ function defaultDataFor(nodeType: string): ProtocolNode['data'] {
 // reference when the experiment has no factors -- a fresh [] every render
 // would re-run it forever.
 const EMPTY_FACTORS: DesignFactor[] = []
+
+// The deletion toast's message: what was asked for by name, then how much
+// went with it.
+// Shown on the deletion toast's Undo button; the shortcut itself accepts
+// either modifier on every platform.
+const UNDO_SHORTCUT = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+  ? { label: '⌘Z', keys: 'Meta+Z' }
+  : { label: 'Ctrl+Z', keys: 'Control+Z' }
+
+function deletionMessage(requested: Node[], nodeCount: number, factorCount: number): string {
+  const label = (requested[0]?.data as { label?: string } | undefined)?.label
+  const named = requested.length === 1 ? `“${label || 'Untitled node'}”` : `${requested.length} nodes`
+  const extras = [
+    nodeCount > requested.length && `${nodeCount - requested.length} connected ${nodeCount - requested.length === 1 ? 'node' : 'nodes'}`,
+    factorCount > 0 && `${factorCount} ${factorCount === 1 ? 'factor' : 'factors'}`,
+  ].filter(Boolean)
+  return `Deleted ${named}${extras.length ? ` with ${extras.join(' and ')}` : ''}.`
+}
 
 function datasetIdsInGraph(nodes: Node[], factors: DesignFactor[] = EMPTY_FACTORS): string[] {
   const ids: string[] = []
@@ -424,8 +458,8 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('node'))
   const closeInspector = useCallback(() => setSelectedNodeId(null), [])
-  const { commitNodes, commitNodeData } = useGraphPersistence({ protocolId, initialGraph, nodes, edges, setNodes })
-  const { saveFactor, removeFactor, savingRef: factorSavingRef } = useFactorPersistence({ experimentId, locked: experimentLocked, commitNodes })
+  const { commitNodes, commitNodeData } = useGraphPersistence({ protocolId, initialGraph, nodes, edges, setNodes, setEdges })
+  const { saveFactor, removeFactor, commitGraph, savingRef: factorSavingRef } = useFactorPersistence({ experimentId, locked: experimentLocked, commitNodes })
   const createFactor = useCallback((factor: DesignFactor, { nodeId, fieldPath }: { nodeId: string; fieldPath: string }) =>
     saveFactor({ factor, bind: withBinding(nodeId, fieldPath, factor.name) }), [saveFactor])
   const deleteFactor = useCallback((name: string) => removeFactor({ name, detach: withoutFactor(name, edges) }), [edges, removeFactor])
@@ -490,15 +524,24 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
   // A pending node deletion awaiting user confirmation -- populated either
   // by onBeforeDelete (Backspace/Delete key, the hover toolbar's trash
   // icon -- both go through xyflow's own deleteElements) or by
-  // requestDeleteNode (the node inspector's own Delete button, which calls
-  // deleteNode directly and never touches xyflow's delete pipeline at all).
-  // `resolve` is only set for the onBeforeDelete path -- xyflow is awaiting
-  // it to decide whether the deletion actually proceeds.
+  // requestDeleteNode (the node inspector's own Delete button). Either way
+  // xyflow never removes the nodes itself: confirmNodeDeletion does, in one
+  // save with whatever the user chose to delete alongside them.
   const [pendingDelete, setPendingDelete] = useState<{
     nodes: Node[]
+    // Other selected edges xyflow was asked to delete alongside the nodes.
     edges: Edge[]
-    resolve?: (result: boolean | { nodes: Node[]; edges: Edge[] }) => void
   } | null>(null)
+  const [deletingNodes, setDeletingNodes] = useState(false)
+  const [deleteError, setDeleteError] = useState<string>()
+  // The latest deletion, undoable from its toast until it closes. A newer
+  // deletion replaces it; leaving the canvas makes it final.
+  const [lastDeletion, setLastDeletion] = useState<{ id: number; record: DeletionRecord; message: string } | null>(null)
+  const [restoreNotice, setRestoreNotice] = useState<{ id: number; message: string; detail?: string } | null>(null)
+  const [restoring, setRestoring] = useState(false)
+  const [restoreError, setRestoreError] = useState<string>()
+  const [factorClashList, setFactorClashList] = useState<{ names: string[]; taken: string[] } | null>(null)
+  const toastSeqRef = useRef(0)
   // Dismissible error banner (own close button, no auto-hide) --
   // reset on every new Run click so a fresh attempt always gets a clean
   // slate even if the previous failure was never dismissed.
@@ -1270,9 +1313,10 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       if (deleting.length === 0) {
         return { nodes: deleting, edges: filteredEdges }
       }
-      return new Promise<boolean | { nodes: Node[]; edges: Edge[] }>((resolve) => {
-        setPendingDelete({ nodes: deleting, edges: filteredEdges, resolve })
-      })
+      // Nodes are never removed by xyflow itself: the confirmation dialog
+      // deletes them, with whatever goes with them, in one save.
+      setPendingDelete({ nodes: deleting, edges: filteredEdges })
+      return false
     },
     [experimentLocked],
   )
@@ -2097,55 +2141,159 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
     [nodes, edges, isSequential],
   )
 
-  function deleteNode(nodeId: string) {
-    if (experimentLocked) return
-    const nextNodes = nodes.filter((node) => node.id !== nodeId)
-    setNodes(nextNodes)
-    setEdges((eds) => eds.filter((e) => e.source !== nodeId && e.target !== nodeId))
-    setSelectedNodeId(null)
-  }
-
-  // The node inspector's own Delete button calls deleteNode directly --
-  // never through xyflow's deleteElements, so onBeforeDelete never sees it.
-  // Shows the same confirmation dialog either way (no `resolve`, since
-  // there's no pending xyflow deletion to approve/reject here -- just call
-  // deleteNode for real once the user confirms).
+  // The node inspector's own Delete button: the same confirmation as the
+  // hover toolbar and the Delete key, which reach it through onBeforeDelete.
   function requestDeleteNode(nodeId: string) {
     if (experimentLocked) return
     const node = nodes.find((n) => n.id === nodeId)
     if (!node) return
-    const relatedEdges = edges.filter((e) => e.source === nodeId || e.target === nodeId)
-    setPendingDelete({ nodes: [node], edges: relatedEdges })
+    setPendingDelete({ nodes: [node], edges: [] })
   }
 
-  const memoryFactorsToRemove = (() => {
-    if (!experimentId || !pendingDelete?.nodes.some((node) => node.type === 'memory')) return []
-    const deleting = new Set(pendingDelete.nodes.map((node) => node.id))
-    const remainingFactors = new Set(nodes.filter((node) => !deleting.has(node.id))
-      .flatMap((node) => Object.values((node.data.factor_bindings as Record<string, string> | undefined) ?? {})))
-    return [...new Set(pendingDelete.nodes.filter((node) => node.type === 'memory')
-      .flatMap((node) => Object.values((node.data.factor_bindings as Record<string, string> | undefined) ?? {}))
-      .filter((name) => !remainingFactors.has(name)))]
-  })()
-
-  function finishNodeDeletion(deletion: NonNullable<typeof pendingDelete>) {
-    if (deletion.resolve) {
-      deletion.resolve({ nodes: deletion.nodes, edges: deletion.edges })
-    } else {
-      deleteNode(deletion.nodes[0].id)
-    }
-    setPendingDelete(null)
-  }
-
-  const deleteMemoryFactorsMutation = useMutation({
-    mutationFn: async ({ id, names }: { id: string; names: string[] }) => {
-      const fresh = await experimentsApi.get(id)
-      const factors = fresh.design_spec?.factors ?? []
-      const remaining = factors.filter((factor) => !names.includes(factor.name))
-      if (remaining.length === factors.length) return fresh
-      return experimentsApi.update(id, { design_spec: { ...fresh.design_spec, factors: remaining } })
-    },
+  const pendingDeleteIds = useMemo(() => new Set(pendingDelete?.nodes.map((node) => node.id)), [pendingDelete])
+  const pendingRelated = useMemo(() => relatedNodes(nodes, edges, pendingDeleteIds), [nodes, edges, pendingDeleteIds])
+  // Shares ProtocolCanvasPage's entry; read only while a deletion is pending.
+  const designImpactQuery = useQuery({
+    queryKey: ['experiments', experimentId, 'design-impact'],
+    queryFn: () => experimentsApi.getDesignImpact(experimentId!),
+    enabled: !!experimentId && !!pendingDelete,
   })
+  const deletionFactorsFor = useCallback(
+    (ids: ReadonlySet<string>) => (experimentId ? orphanedFactorNames(nodes, ids, factors) : []),
+    [experimentId, factors, nodes],
+  )
+  const hasGeneratedDesign = !!designImpactQuery.data?.has_generated_design
+  const deletionNotesFor = useCallback((ids: ReadonlySet<string>, factorNames: string[]) => {
+    const update = graphWithoutNodes(ids, factorNames, edges)
+    const nodesAfter = update.nodes(nodes)
+    const factorsAfter = experimentId ? factorsAfterDeletion(factors, factorNames, nodesAfter, update.edges(edges)) : factors
+    const notes = factorsLosingLevels(factors, factorsAfter)
+      .map(({ name, lost }) => `${displayFactorName(name)} will lose ${lost === 1 ? 'a level' : `${lost} levels`}.`)
+    if (experimentId) {
+      const remaining = new Set(datasetIdsInGraph(nodesAfter, factorsAfter))
+      const names = datasetNamesById(nodes, factors)
+      for (const id of datasetIdsInGraph(nodes, factors).filter((datasetId) => !remaining.has(datasetId))) {
+        const name = names.get(id)
+        notes.push(name ? `Dataset “${name}” will be detached from this experiment.` : 'A dataset will be detached from this experiment.')
+      }
+    }
+    if (hasGeneratedDesign && JSON.stringify(factorsAfter) !== JSON.stringify(factors)) notes.push('The generated cells will need regenerating.')
+    return notes
+  }, [edges, experimentId, factors, hasGeneratedDesign, nodes])
+
+  async function confirmNodeDeletion({ nodeIds, factorNames }: NodeDeletionChoice) {
+    if (experimentLocked || deletingNodes || !pendingDelete) return
+    const alsoSelected = new Set(pendingDelete.edges.map((edge) => edge.id))
+    const update = graphWithoutNodes(nodeIds, factorNames, edges)
+    const updateEdges = (current: Edge[]) => update.edges(current).filter((edge) => !alsoSelected.has(edge.id))
+    setDeletingNodes(true)
+    setDeleteError(undefined)
+    const nodesAfter = update.nodes(nodes)
+    try {
+      let factorsBefore: DesignFactor[] = []
+      let factorsAfter: DesignFactor[] = []
+      if (experimentId) {
+        const edgesAfter = updateEdges(edges)
+        ;({ before: factorsBefore, after: factorsAfter } = await commitGraph({
+          nodes: update.nodes,
+          edges: updateEdges,
+          factors: (declared) => factorsAfterDeletion(declared, factorNames, nodesAfter, edgesAfter),
+        }))
+      } else {
+        await commitNodes(update.nodes, undefined, updateEdges)
+      }
+      const record = deletionRecord({ nodes, edges }, nodesAfter, nodeIds, factorsBefore, factorsAfter)
+      record.edges.push(...pendingDelete.edges.filter((edge) => !record.edges.some((recorded) => recorded.id === edge.id)))
+      setLastDeletion({ id: ++toastSeqRef.current, record, message: deletionMessage(pendingDelete.nodes, nodeIds.size, record.removedFactors.length) })
+      setRestoreNotice(null)
+      setRestoreError(undefined)
+      if (selectedNodeId && nodeIds.has(selectedNodeId)) setSelectedNodeId(null)
+      setPendingDelete(null)
+    } catch (error) {
+      setDeleteError(`Couldn’t delete. ${error instanceof Error ? error.message : 'Try again.'}`)
+    } finally {
+      setDeletingNodes(false)
+    }
+  }
+
+  // Puts the latest deletion back into the canvas as it is now, in one save:
+  // its nodes, the connections that are still valid, the factors it removed,
+  // and the nodes and factors it rewrote (unless changed since).
+  async function undoDeletion(newNames: ReadonlyMap<string, string> = new Map()) {
+    if (!lastDeletion || restoring || experimentLocked) return
+    const { record } = lastDeletion
+    const graph = restoredGraph(record, { nodes, edges }, (edge, allNodes, allEdges) => isProtocolConnectionValid(edge, allNodes, allEdges, isSequential))
+    // Filled in from the factor list as the server has it, just before the
+    // graph is sent.
+    const renames = new Map<string, string>()
+    const declared: { names: Set<string> | null } = { names: null }
+    const change = graph.update(renames, () => declared.names)
+    setRestoring(true)
+    setRestoreError(undefined)
+    try {
+      if (experimentId) {
+        await commitGraph({
+          nodes: change.nodes,
+          edges: change.edges,
+          factors: (current) => {
+            const restored = restoredFactors(current, record, newNames)
+            restored.renames.forEach((name, previous) => renames.set(previous, name))
+            declared.names = new Set(restored.factors.map((factor) => factor.name))
+            return restored.factors
+          },
+        })
+      } else {
+        await commitNodes(change.nodes, undefined, change.edges)
+      }
+      setLastDeletion(null)
+      setFactorClashList(null)
+      const skipped = graph.skippedEdges
+      const details = [
+        ...[...renames].map(([previous, name]) => `Factor “${displayFactorName(previous)}” was restored as “${displayFactorName(name)}”.`),
+        ...(skipped ? [`${skipped === 1 ? '1 connection' : `${skipped} connections`} couldn’t be restored: the canvas changed since.`] : []),
+      ]
+      setRestoreNotice({ id: ++toastSeqRef.current, message: 'Deletion undone.', detail: details.join(' ') || undefined })
+    } catch (error) {
+      // The server's factor list had clashes the canvas's didn't, or a chosen
+      // name was taken meanwhile: ask for names rather than picking any.
+      if (error instanceof FactorClashError) setFactorClashList({ names: error.names, taken: error.taken })
+      else setRestoreError(`Couldn’t undo. ${error instanceof Error ? error.message : 'Try again.'}`)
+    } finally {
+      setRestoring(false)
+    }
+  }
+
+  function requestUndoDeletion() {
+    if (!lastDeletion || restoring || factorClashList) return
+    const clashes = experimentId ? factorClashes(lastDeletion.record, factors) : []
+    if (clashes.length) {
+      setFactorClashList({
+        names: clashes,
+        taken: [...factors.map((factor) => factor.name), ...lastDeletion.record.removedFactors.map(({ factor }) => factor.name)],
+      })
+    } else void undoDeletion()
+  }
+  const requestUndoRef = useRef(requestUndoDeletion)
+  requestUndoRef.current = requestUndoDeletion
+  const dismissDeletionToast = useCallback(() => setLastDeletion(null), [])
+  const dismissRestoreNotice = useCallback(() => setRestoreNotice(null), [])
+
+  // Ctrl/Cmd+Z undoes the deletion while its toast is up -- not while typing
+  // or with a dialog open, where it belongs to that field or dialog.
+  const canUndoDeletion = !!lastDeletion
+  useEffect(() => {
+    if (!canUndoDeletion) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'z' || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (target?.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+      event.preventDefault()
+      requestUndoRef.current()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [canUndoDeletion])
 
   return (
     <ProtocolCanvasActionsProvider value={canvasActions}>
@@ -2180,9 +2328,6 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
               setSelectedNodeId(node.id)
             }}
             onPaneClick={() => setSelectedNodeId(null)}
-            onNodesDelete={(deleted) => {
-              if (deleted.some((n) => n.id === selectedNodeId)) setSelectedNodeId(null)
-            }}
             fitView
             fitViewOptions={{ maxZoom: DEFAULT_ZOOM }}
             defaultViewport={{ x: 0, y: 0, zoom: DEFAULT_ZOOM }}
@@ -2242,6 +2387,22 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
               </div>
             )
           })()}
+          {lastDeletion ? (
+            <CanvasToast
+              key={lastDeletion.id}
+              message={lastDeletion.message}
+              error={factorClashList ? undefined : restoreError}
+              durationMs={30_000}
+              actionLabel="Undo"
+              actionShortcut={UNDO_SHORTCUT}
+              busyLabel="Undoing…"
+              onAction={requestUndoDeletion}
+              busy={restoring || !!factorClashList}
+              onDismiss={dismissDeletionToast}
+            />
+          ) : restoreNotice && (
+            <CanvasToast key={restoreNotice.id} message={restoreNotice.message} detail={restoreNotice.detail} durationMs={restoreNotice.detail ? 8_000 : 5_000} onDismiss={dismissRestoreNotice} />
+          )}
           <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
             {isRunning && (
               <Button
@@ -2541,28 +2702,31 @@ export const ProtocolCanvas = forwardRef<ProtocolCanvasHandle, {
       {pendingDelete && (
         <DeleteNodeConfirmDialog
           nodes={pendingDelete.nodes}
-          factorNames={memoryFactorsToRemove.map(displayFactorName)}
-          deleting={deleteMemoryFactorsMutation.isPending}
-          error={deleteMemoryFactorsMutation.isError ? 'Couldn’t remove the Memory factors. Try again.' : undefined}
+          related={pendingRelated}
+          factorsFor={deletionFactorsFor}
+          notesFor={deletionNotesFor}
+          deleting={deletingNodes}
+          error={deleteError}
           onCancel={() => {
-            if (deleteMemoryFactorsMutation.isPending) return
-            pendingDelete.resolve?.(false)
+            if (deletingNodes) return
             setPendingDelete(null)
-            deleteMemoryFactorsMutation.reset()
+            setDeleteError(undefined)
           }}
-          onConfirm={async () => {
-            if (experimentLocked || deleteMemoryFactorsMutation.isPending) return
-            if (experimentId && memoryFactorsToRemove.length > 0) {
-              try {
-                const updated = await deleteMemoryFactorsMutation.mutateAsync({ id: experimentId, names: memoryFactorsToRemove })
-                queryClient.setQueryData(['experiments', experimentId], updated)
-                void queryClient.invalidateQueries({ queryKey: ['experiments', experimentId, 'design-impact'] })
-              } catch {
-                return
-              }
-            }
-            finishNodeDeletion(pendingDelete)
+          onConfirm={(choice) => void confirmNodeDeletion(choice)}
+        />
+      )}
+      {factorClashList && (
+        <FactorClashDialog
+          key={factorClashList.names.join('\n')}
+          clashes={factorClashList.names}
+          takenNames={factorClashList.taken}
+          busy={restoring}
+          error={restoreError}
+          onCancel={() => {
+            setFactorClashList(null)
+            setRestoreError(undefined)
           }}
+          onConfirm={(newNames) => void undoDeletion(newNames)}
         />
       )}
       {pendingRunConfirm && (

@@ -921,71 +921,217 @@ describe('ProtocolCanvas connector adds', () => {
     expect(screen.queryByRole('button', { name: /Create (another )?metric/ })).not.toBeInTheDocument()
   })
 
-  it.each([
-    { type: 'skill', shared: false, removesFactor: false },
-    { type: 'skill', shared: true, removesFactor: false },
-    { type: 'memory', shared: false, removesFactor: true },
-    { type: 'memory', shared: true, removesFactor: false },
-  ] as const)('handles factor declarations when a bound $type node is deleted (shared: $shared)', async ({ type, shared, removesFactor }) => {
-    const factorName = `${type} enabled`
-    const unrelatedFactor = { name: 'Other factor', levels: [true, false], level_type: 'boolean' as const }
-    const experiment: Experiment = {
-      id: 'experiment-1', name: 'Experiment', description: null, hypothesis: null, design_type: 'factorial', task_brief: null,
-      design_spec: { factors: [{ name: factorName, levels: [true, false], level_type: 'boolean' }, unrelatedFactor], metrics: [] },
-      measurement_plan: null, dataset_ids: [], dataset_id: null, locked_at: null,
-      locked_protocol_revision_id: null, locked_design_spec: null, locked_measurement_plan: null,
-      created_at: '', updated_at: '', archived_at: null,
+  describe('node deletion', () => {
+    function experimentWith(factors: NonNullable<Experiment['design_spec']>['factors']): Experiment {
+      return {
+        id: 'experiment-1', name: 'Experiment', description: null, hypothesis: null, design_type: 'factorial', task_brief: null,
+        design_spec: { factors, metrics: [] },
+        measurement_plan: null, dataset_ids: [], dataset_id: null, locked_at: null,
+        locked_protocol_revision_id: null, locked_design_spec: null, locked_measurement_plan: null,
+        created_at: '', updated_at: '', archived_at: null,
+      }
     }
-    let storedExperiment = experiment
-    vi.spyOn(experimentsApi, 'get').mockImplementation(async () => storedExperiment)
-    const save = vi.spyOn(experimentsApi, 'update').mockImplementation(async (_, patch) => {
-      storedExperiment = { ...storedExperiment, design_spec: patch.design_spec ?? storedExperiment.design_spec }
-      return storedExperiment
-    })
-    vi.spyOn(skillsApi, 'list').mockResolvedValue([])
-    const graph: ProtocolGraph = {
-      nodes: (shared ? ['a', 'b'] : ['a']).map((id) => ({
-        id, type, position: { x: id === 'a' ? 100 : 300, y: 100 },
-        data: {
-          ...(type === 'memory' ? defaultMemoryNodeData() : {
-            config: { skill_id: id, skill_name: `Skill ${id}`, enabled: true },
-          }),
-          label: `${type} ${id}`,
-          factor_bindings: { 'config.enabled': factorName },
-        },
-      })),
-      edges: [],
-    }
-    const { client } = renderCanvas(graph, experiment.id)
-    if (type === 'memory' && shared) {
-      const deleteButton = document.querySelector<HTMLButtonElement>('[data-testid="rf__node-a"] button[aria-label="Delete"]')
-      expect(deleteButton).not.toBeNull()
-      fireEvent.click(deleteButton!)
-    } else {
-      fireEvent.doubleClick(await screen.findByText(`${type} a`))
-      fireEvent.click(await screen.findByRole('button', { name: 'Delete node' }))
-    }
-    const confirmation = within(await screen.findByRole('dialog', { name: 'Delete this node?' }))
-    if (removesFactor) {
-      expect(confirmation.getByText(`${factorName} will also be removed as a factor.`)).toBeInTheDocument()
-      save.mockRejectedValueOnce(new Error('Save failed'))
-      fireEvent.click(confirmation.getByRole('button', { name: 'Delete' }))
-      expect(await confirmation.findByRole('alert')).toHaveTextContent('Couldn’t remove the Memory factors.')
-      expect(client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))?.nodes.some((node) => node.id === 'a')).toBe(true)
-    }
-    fireEvent.click(confirmation.getByRole('button', { name: 'Delete' }))
 
-    await waitFor(() => {
-      const persisted = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))
-      expect(persisted?.nodes.some((node) => node.id === 'a')).toBe(false)
-    })
-    if (removesFactor) {
-      expect(save).toHaveBeenCalledWith(experiment.id, { design_spec: { ...experiment.design_spec, factors: [unrelatedFactor] } })
-    } else {
-      expect(save).not.toHaveBeenCalled()
+    function storeExperiment(experiment: Experiment) {
+      let stored = experiment
+      vi.spyOn(experimentsApi, 'get').mockImplementation(async () => stored)
+      vi.spyOn(experimentsApi, 'update').mockImplementation(async (_, patch) => {
+        stored = { ...stored, design_spec: patch.design_spec ?? stored.design_spec }
+        return stored
+      })
+      vi.spyOn(experimentsApi, 'getDesignImpact').mockResolvedValue({ has_generated_design: false } as Awaited<ReturnType<typeof experimentsApi.getDesignImpact>>)
+      return () => stored
     }
-    await waitFor(() => expect(client.getQueryData<Experiment>(['experiments', experiment.id])?.design_spec?.factors)
-      .toEqual(removesFactor ? [unrelatedFactor] : experiment.design_spec?.factors))
+
+    const clickDelete = (nodeId: string) => {
+      const button = document.querySelector<HTMLButtonElement>(`[data-testid="rf__node-${nodeId}"] button[aria-label="Delete"]`)
+      expect(button).not.toBeNull()
+      fireEvent.click(button!)
+    }
+
+    it.each([
+      { type: 'skill', shared: false },
+      { type: 'skill', shared: true },
+      { type: 'memory', shared: false },
+      { type: 'memory', shared: true },
+    ] as const)('offers the factors a deleted $type node leaves unbound (shared: $shared)', async ({ type, shared }) => {
+      const factorName = `${type} enabled`
+      const unrelatedFactor = { name: 'Other factor', levels: [true, false], level_type: 'boolean' as const }
+      const stored = storeExperiment(experimentWith([{ name: factorName, levels: [true, false], level_type: 'boolean' }, unrelatedFactor]))
+      vi.spyOn(skillsApi, 'list').mockResolvedValue([])
+      const { client } = renderCanvas({
+        nodes: (shared ? ['a', 'b'] : ['a']).map((id) => ({
+          id, type, position: { x: id === 'a' ? 100 : 300, y: 100 },
+          data: {
+            ...(type === 'memory' ? defaultMemoryNodeData() : { config: { skill_id: id, skill_name: `Skill ${id}`, enabled: true } }),
+            label: `${type} ${id}`,
+            factor_bindings: { 'config.enabled': factorName },
+          },
+        })),
+        edges: [],
+      }, 'experiment-1')
+
+      await screen.findByText(`${type} a`)
+      clickDelete('a')
+      const confirmation = within(await screen.findByRole('dialog', { name: 'Delete this node?' }))
+      if (shared) expect(confirmation.queryByRole('checkbox')).not.toBeInTheDocument()
+      else expect(confirmation.getByRole('checkbox', { name: factorName })).toBeChecked()
+      fireEvent.click(confirmation.getByRole('button', { name: 'Delete' }))
+
+      await waitFor(() => expect(client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))?.nodes.some((node) => node.id === 'a')).toBe(false))
+      expect(protocolsApi.saveFactors).toHaveBeenCalledTimes(1)
+      expect(stored().design_spec?.factors).toEqual(shared ? [{ name: factorName, levels: [true, false], level_type: 'boolean' }, unrelatedFactor] : [unrelatedFactor])
+    })
+
+    it('keeps an unticked factor declared and keeps the node when the save fails', async () => {
+      const factor = { name: 'Memory on', levels: [true, false], level_type: 'boolean' as const }
+      const stored = storeExperiment(experimentWith([factor]))
+      vi.mocked(protocolsApi.saveFactors).mockRejectedValueOnce(new Error('Server unavailable'))
+      const { client } = renderCanvas({
+        nodes: [{ id: 'memory', type: 'memory', position: { x: 0, y: 0 }, data: { ...defaultMemoryNodeData(), label: 'Memory', factor_bindings: { 'config.enabled': 'Memory on' } } }],
+        edges: [],
+      }, 'experiment-1')
+
+      await screen.findByText('Memory')
+      clickDelete('memory')
+      const confirmation = within(await screen.findByRole('dialog', { name: 'Delete this node?' }))
+      fireEvent.click(confirmation.getByRole('checkbox', { name: 'Memory on' }))
+      fireEvent.click(confirmation.getByRole('button', { name: 'Delete' }))
+      expect(await confirmation.findByRole('alert')).toHaveTextContent('Couldn’t delete. Server unavailable')
+      expect(client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))?.nodes).toHaveLength(1)
+
+      fireEvent.click(confirmation.getByRole('button', { name: 'Delete' }))
+      await waitFor(() => expect(client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))?.nodes).toHaveLength(0))
+      expect(stored().design_spec?.factors).toEqual([factor])
+    })
+
+    const memoryGraph = (): ProtocolGraph => ({
+      nodes: [
+        { id: 'agent', type: 'agent', position: { x: 300, y: 0 }, data: defaultAgentNodeData('Writer') },
+        { id: 'memory', type: 'memory', position: { x: 0, y: 0 }, data: { ...defaultMemoryNodeData(), label: 'Notes', factor_bindings: { 'config.enabled': 'Memory on' } } },
+      ],
+      edges: [{ id: 'memory-agent', source: 'memory', target: 'agent', targetHandle: 'memory' }],
+    })
+    const memoryFactor = { name: 'Memory on', levels: [true, false], level_type: 'boolean' as const }
+    const persistedGraph = (client: QueryClient) => client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))!
+
+    it.each(['button', 'shortcut'] as const)('undoes a deletion and its factors from the toast (%s)', async (via) => {
+      const stored = storeExperiment(experimentWith([memoryFactor]))
+      const { client } = renderCanvas(memoryGraph(), 'experiment-1')
+      await screen.findByText('Notes')
+      clickDelete('memory')
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete this node?' })).getByRole('button', { name: 'Delete' }))
+      const toast = await screen.findByRole('status')
+      expect(toast).toHaveTextContent('Deleted “Notes” with 1 factor.')
+      expect(stored().design_spec?.factors).toEqual([])
+
+      if (via === 'button') fireEvent.click(within(toast).getByRole('button', { name: 'Undo' }))
+      else fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+
+      expect(await screen.findByText('Deletion undone.')).toBeInTheDocument()
+      expect(persistedGraph(client).nodes.find((node) => node.id === 'memory')?.data.factor_bindings).toEqual({ 'config.enabled': 'Memory on' })
+      expect(persistedGraph(client).edges.map((edge) => edge.id)).toEqual(['memory-agent'])
+      expect(stored().design_spec?.factors).toEqual([memoryFactor])
+      expect(protocolsApi.saveFactors).toHaveBeenCalledTimes(2)
+    })
+
+    it('asks for a new name when a restored factor’s name was taken since', async () => {
+      const stored = storeExperiment(experimentWith([memoryFactor]))
+      const { client } = renderCanvas(memoryGraph(), 'experiment-1')
+      await screen.findByText('Notes')
+      clickDelete('memory')
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete this node?' })).getByRole('button', { name: 'Delete' }))
+      await screen.findByRole('status')
+      const replacement = { name: 'Memory on', levels: ['a', 'b'], level_type: 'string' as const }
+      await act(async () => {
+        await experimentsApi.update('experiment-1', { design_spec: { factors: [replacement], metrics: [] } })
+        await client.invalidateQueries({ queryKey: ['experiments', 'experiment-1'] })
+      })
+      await waitFor(() => expect(client.getQueryData<Experiment>(['experiments', 'experiment-1'])?.design_spec?.factors).toEqual([replacement]))
+
+      fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }))
+      const clash = within(await screen.findByRole('dialog', { name: 'Rename restored factors' }))
+      expect(clash.getByText('A factor named “Memory on” already exists.')).toBeInTheDocument()
+      expect(clash.queryByRole('radio')).not.toBeInTheDocument()
+      const name = clash.getByRole('textbox', { name: 'New name for Memory on' })
+      fireEvent.change(name, { target: { value: 'Memory on' } })
+      expect(clash.getByRole('alert')).toHaveTextContent('A factor with this name already exists.')
+      fireEvent.change(name, { target: { value: 'Old memory' } })
+      fireEvent.click(clash.getByRole('button', { name: 'Restore' }))
+
+      expect(await screen.findByText('Deletion undone.')).toBeInTheDocument()
+      expect(screen.getByText('Factor “Memory on” was restored as “Old memory”.')).toBeInTheDocument()
+      expect(stored().design_spec?.factors).toEqual([{ ...memoryFactor, name: 'Old memory' }, replacement])
+      expect(persistedGraph(client).nodes.find((node) => node.id === 'memory')?.data.factor_bindings).toEqual({ 'config.enabled': 'Old memory' })
+    })
+
+    it('asks for a new name when only the server knows the restored factor’s name is taken', async () => {
+      const stored = storeExperiment(experimentWith([memoryFactor]))
+      const { client } = renderCanvas(memoryGraph(), 'experiment-1')
+      await screen.findByText('Notes')
+      clickDelete('memory')
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete this node?' })).getByRole('button', { name: 'Delete' }))
+      await screen.findByRole('status')
+      // Taken elsewhere, without this canvas's factor list hearing of it.
+      const replacement = { name: 'Memory on', levels: ['a', 'b'], level_type: 'string' as const }
+      await experimentsApi.update('experiment-1', { design_spec: { factors: [replacement], metrics: [] } })
+      vi.mocked(protocolsApi.saveFactors).mockClear()
+
+      fireEvent.click(within(screen.getByRole('status')).getByRole('button', { name: 'Undo' }))
+      const clash = within(await screen.findByRole('dialog', { name: 'Rename restored factors' }))
+      expect(protocolsApi.saveFactors).not.toHaveBeenCalled()
+      const name = clash.getByRole('textbox', { name: 'New name for Memory on' })
+      expect(name).toHaveValue('')
+      fireEvent.change(name, { target: { value: 'Old memory' } })
+      fireEvent.click(clash.getByRole('button', { name: 'Restore' }))
+
+      expect(await screen.findByText('Deletion undone.')).toBeInTheDocument()
+      expect(stored().design_spec?.factors).toEqual([{ ...memoryFactor, name: 'Old memory' }, replacement])
+      expect(persistedGraph(client).nodes.find((node) => node.id === 'memory')?.data.factor_bindings).toEqual({ 'config.enabled': 'Old memory' })
+    })
+
+    it('takes an Agent’s pattern with it and offers only its unshared, non-Agent connectors', async () => {
+      storeExperiment(experimentWith([]))
+      const { client } = renderCanvas({
+        nodes: [
+          { id: 'agent-1', type: 'agent', position: { x: 100, y: 100 }, data: defaultAgentNodeData('Writer') },
+          { id: 'agent-2', type: 'agent', position: { x: 400, y: 100 }, data: defaultAgentNodeData('Reviewer') },
+          { id: 'sub-1', type: 'sub_agent', position: { x: 100, y: 300 }, data: { ...defaultAgentNodeData('Helper'), label: 'Helper' } },
+          { id: 'model-1', type: 'model_anthropic', position: { x: 0, y: 0 }, data: { ...defaultAnthropicModelNodeData(), label: 'Shared model' } },
+          { id: 'memory-1', type: 'memory', position: { x: 0, y: 400 }, data: { ...defaultMemoryNodeData(), label: 'Notes' } },
+          { id: 'pattern-1', type: 'pattern_reason_act', position: { x: 0, y: 600 }, data: { ...defaultReasonActPatternNodeData(), label: 'Writer pattern' } },
+        ],
+        edges: [
+          { id: 'model-agent', source: 'model-1', target: 'agent-1', targetHandle: 'model' },
+          { id: 'model-agent2', source: 'model-1', target: 'agent-2', targetHandle: 'model' },
+          { id: 'memory-agent', source: 'memory-1', target: 'agent-1', targetHandle: 'memory' },
+          { id: 'pattern-agent', source: 'pattern-1', target: 'agent-1', targetHandle: 'architectural_pattern' },
+          { id: 'sub-agent', source: 'sub-1', target: 'agent-1', targetHandle: 'sub_agents' },
+          { id: 'flow', source: 'agent-1', target: 'agent-2' },
+        ],
+      }, 'experiment-1')
+
+      await screen.findByText('Writer')
+      clickDelete('agent-1')
+      const confirmation = within(await screen.findByRole('dialog', { name: 'Delete this node?' }))
+      const pattern = confirmation.getByRole('checkbox', { name: 'Writer pattern' })
+      expect(pattern).toBeChecked()
+      expect(pattern).toHaveAttribute('aria-disabled', 'true')
+      const shared = confirmation.getByRole('checkbox', { name: /Shared model/ })
+      expect(shared).not.toBeChecked()
+      expect(shared).toHaveAttribute('aria-disabled', 'true')
+      expect(confirmation.getByText('Also used by Reviewer')).toBeInTheDocument()
+      expect(confirmation.queryByRole('checkbox', { name: /^(Helper|Reviewer)$/ })).not.toBeInTheDocument()
+      expect(confirmation.getByRole('checkbox', { name: 'Notes' })).not.toBeChecked()
+      fireEvent.click(confirmation.getByRole('checkbox', { name: 'Notes' }))
+      fireEvent.click(confirmation.getByRole('button', { name: 'Delete' }))
+
+      await waitFor(() => {
+        const graph = client.getQueryData<ProtocolGraph>(protocolGraphQueryKey('protocol-1'))!
+        expect(graph.nodes.map((node) => node.id).sort()).toEqual(['agent-2', 'model-1', 'sub-1'])
+        expect(graph.edges.map((edge) => edge.id)).toEqual(['model-agent2'])
+      })
+    })
   })
 
   it('opens a bound factor from the Script inspector', async () => {

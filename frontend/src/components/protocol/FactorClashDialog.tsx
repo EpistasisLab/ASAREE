@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { displayFactorName } from '@/lib/factorLabels'
+import { displayFactorName, sameFactorName } from '@/lib/factorLabels'
 import { FactorNameInput } from './FactorNameInput'
 
 // Undoing a deletion whose factors' names were taken since. A restored factor
@@ -24,8 +24,8 @@ export function FactorClashDialog({ clashes, takenNames, busy = false, error, on
   const problem = (name: string) => {
     const value = newNames.get(name)?.trim() ?? ''
     if (!value) return 'Enter a name.'
-    const sameValue = [...newNames.values()].filter((other) => other.trim() === value).length
-    return takenNames.includes(value) || sameValue > 1 ? 'A factor with this name already exists.' : ''
+    const sameValue = [...newNames.values()].filter((other) => sameFactorName(other, value)).length
+    return takenNames.some((taken) => sameFactorName(taken, value)) || sameValue > 1 ? 'A factor with this name already exists.' : ''
   }
   const ready = clashes.every((name) => !problem(name))
 

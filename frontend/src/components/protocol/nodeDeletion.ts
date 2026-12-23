@@ -1,4 +1,5 @@
 import type { Edge, Node } from '@xyflow/react'
+import { sameFactorName } from '@/lib/factorLabels'
 import { CONNECTOR_HANDLES } from '@/lib/coordinationStrategy'
 import { reconcileFactorBaselines } from '@/lib/factorBindings'
 import { toPersistedGraph } from '@/lib/protocolGraph'
@@ -143,15 +144,16 @@ export function deletionRecord(
 // under their old name, and a restored node never binds to the new factor:
 // sharing one factor would make two nodes vary together. The user renames each.
 export function factorClashes(record: DeletionRecord, declared: DesignFactor[]): string[] {
-  const taken = new Set(declared.map((factor) => factor.name))
-  return record.removedFactors.map(({ factor }) => factor.name).filter((name) => taken.has(name))
+  return record.removedFactors.map(({ factor }) => factor.name)
+    .filter((name) => declared.some((factor) => sameFactorName(factor.name, name)))
 }
 
+// Names are compared as displayed, so "A:B" and "A › B" count as one.
 function unusedName(base: string, declared: DesignFactor[]): string {
-  const taken = new Set(declared.map((factor) => factor.name))
-  if (!taken.has(base)) return base
+  const taken = (name: string) => declared.some((factor) => sameFactorName(factor.name, name))
+  if (!taken(base)) return base
   let n = 2
-  while (taken.has(`${base} ${n}`)) n += 1
+  while (taken(`${base} ${n}`)) n += 1
   return `${base} ${n}`
 }
 
@@ -169,7 +171,7 @@ export function restoredFactors(declared: DesignFactor[], record: DeletionRecord
   const renames = new Map<string, string>()
   for (const { factor, index } of record.removedFactors) {
     let name = factor.name
-    if (factors.some((candidate) => candidate.name === name)) {
+    if (factors.some((candidate) => sameFactorName(candidate.name, name))) {
       name = unusedName(newNames.get(name)?.trim() || `${factor.name} (restored)`, factors)
       renames.set(factor.name, name)
     }
